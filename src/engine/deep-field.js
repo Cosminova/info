@@ -18,7 +18,7 @@ import { platform } from './platform.js';
 import { hashName } from './classify.js';
 import { catalogueShape, lookOf, makeModel, spreadOf } from './galaxy-model.js';
 
-const MAG_TO_LOG2_FLUX = 1.3287712;
+export const MAG_TO_LOG2_FLUX = 1.3287712;
 
 // A galaxy narrower than this many pixels is not drawn, fading in over the gap
 // to the second figure. This is only about aliasing — a sub-pixel disc can

@@ -166,16 +166,12 @@ export function describeStar({ lum, spect, colorIndex }) {
  * How bright to draw a star's surface, relative to the Sun's.
  *
  * Surface brightness goes as the fourth power of temperature, which is true and
- * unusable: Rigel would be thirteen times the Sun and clip to white over its
- * whole disc, losing the limb darkening and granulation that make it read as a
- * sphere, while Betelgeuse would come out at a seventh and read as brown. The
- * square root of the ratio keeps the ordering for cool stars, and hot ones
- * stop below the Sun, whose own disc is already at the edge: any brighter and the disc clips to white
- * whatever its tint, so a B star looks exactly like an A star. Their extra
- * light is in the corona and the point glare instead.
+ * unusable: Rigel would be thirteen times the Sun and Betelgeuse a seventh. A
+ * much gentler power keeps the order. Every star is still a thing that glows:
+ * the coolest is drawn bright enough that its hot gas nears white.
  */
 export function surfaceBrightness(teff) {
-  return Math.max(0.22, Math.min(1, (teff / SOLAR_TEFF) ** 2)) * (teff > 7000 ? 0.75 : 1);
+  return Math.max(0.42, Math.min(1.3, (teff / SOLAR_TEFF) ** 1.2));
 }
 
 /**
@@ -241,5 +237,8 @@ export function starLook(teff, radiusSol = 1, seed = 0) {
     lumpy,
     shell,
     glow: 1 + huge * (1.2 + 1.5 * h2),
+    // Hot stars pour out so much light that the middle of the disc is white.
+    white: Math.min(1, Math.max(0, (t - 4200) / 5000)),
+    flames: 0.25 + 0.75 * convective,
   };
 }

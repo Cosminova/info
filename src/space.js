@@ -41,9 +41,9 @@ import { loadSpaceData } from './data.js';
 import { createMilkyWay, ECLIPTIC_OBLIQUITY } from './milkyway.js';
 import { BODIES, BODY_BY_KEY, SUN } from './engine/bodies-data.js';
 import { MOONS, MOON_BY_KEY } from './engine/moons-data.js';
-import { Universe } from './engine/universe.js';
+import { Universe, CHARON_SHARE } from './engine/universe.js';
 import { Planet } from './engine/planet.js';
-import { Star, pointVisibility, lensTransmission } from './engine/star.js';
+import { Star, apparentMagnitude, pointVisibility, lensTransmission } from './engine/star.js';
 import { createRings } from './engine/rings.js';
 import { physicalFor } from './engine/physical-data.js';
 import {
@@ -71,6 +71,8 @@ import { createDitherPass } from './dither.js';
 import { DRAW_SCALE, TemporalResolve } from './engine/temporal.js';
 import { createAmbient, sceneWeights } from './engine/ambient.js';
 import { createDistantBodies } from './engine/distant-bodies.js';
+import { Warp } from './engine/warp.js';
+import { HolePair } from './engine/compact.js';
 import { createQuality } from './engine/quality.js';
 import { CraftField } from './engine/craft-motion.js';
 import { createCraftRenderer } from './engine/craft-render.js';
@@ -429,6 +431,8 @@ const bodyFrames = {
 };
 const starMeshes = new Map();
 const blackHoles = new Map();
+/** Catalogued holes that go round something, with what they go round. */
+const holePairs = [];
 const galaxyIndexByName = new Map();
 data.galaxies.galaxies.forEach((g, i) => {
   galaxyIndexByName.set(g.id, i);
@@ -443,8 +447,29 @@ for (const spec of BLACK_HOLES) {
     hole.world.set(host.x, host.y, host.z);
     spec.world = hole.world.clone();
   }
-  blackHoles.set(`bh:${spec.key}`, hole);
+  const key = `bh:${spec.key}`;
+  blackHoles.set(key, hole);
   extras.add(hole.group);
+  if (!spec.companion) continue;
+  // What it is paired with: a star, or a second hole with a disk in the same plane.
+  const pair = new HolePair(key, hole);
+  holePairs.push(pair);
+  if (pair.kind === 'black-hole') {
+    pair.partner = new BlackHole({
+      ...spec, ...spec.companion, key: `${spec.key}-b`, companion: undefined, massSol: pair.massB,
+    });
+    pair.partner.group.quaternion.copy(hole.group.quaternion);
+    blackHoles.set(pair.partnerKey, pair.partner);
+    extras.add(pair.partner.group);
+  }
+}
+/** The pair a key belongs to: either body, or the point they circle. */
+function pairOf(key) {
+  return key?.startsWith('bh:') ? holePairs.find((pair) => pair.localOf(key)) ?? null : null;
+}
+/** Where a body of a system or a pair is from its centre, exactly; null for anything else. */
+function localOf(key) {
+  return exoSystem?.localOf(key) ?? pairOf(key)?.localOf(key) ?? null;
 }
 const deepObjects = createDeepObjects(data.deepSky);
 
@@ -847,6 +872,12 @@ for (const spec of NEUTRON_STARS) {
  * rather than in with the catalogue stars, and satellitesOf can hand the
  * hole's system panel its own contents. See inventBlackHoleSystems.
  */
+for (const [host, ra, dec, distPc, massSol] of [
+  ['PSR J0737\u22123039 A', 114.4635, -30.6613, 735, 1.338],
+  ['PSR B1913+16 A', 288.8667, 16.1076, 5250, 1.438],
+]) {
+  registerInventedSystem({ host, ra, dec, distPc, massSol, teff: 3e4, radiusSol: 1.7e-5, starClass: 'neutron-star', planets: [] }, 'Neutron stars');
+}
 const holeSystems = inventBlackHoleSystems([...blackHoles.values()]);
 for (const system of holeSystems) {
   registerInventedSystem(system, system.holeName);
@@ -928,9 +959,15 @@ function resolveWorld(key) {
   }
   if (exoSystem) {
     const companion=exoSystem.get(key);
-    if(companion?.star)return {key,name:companion.spec.name,position:companion.position,radius:companion.spec.radiusKm,kind:'star',spec:companion.spec};
+    if (companion?.star) {
+      return { key, name: companion.spec.name, position: companion.position, radius: companion.spec.radiusKm, kind: companion.star.kind ?? 'star', spec: companion.spec };
+    }
     if (key === exoSystem.key) {
-      return { key, name: exoSystem.system.host, position: exoSystem.position, radius: exoSystem.star.radius, kind: 'star', dest: destByKey.get(key) };
+      return { key, name: exoSystem.system.host, position: exoSystem.position, radius: exoSystem.star.radius, kind: exoSystem.star.kind ?? 'star', spec: exoSystem.star.spec, dest: destByKey.get(key) };
+    }
+    if (key.startsWith(`${exoSystem.key}:bary`)) {
+      const point = exoSystem.barycentres().find((p) => p.key === key);
+      if (point) return { key, name: point.name, position: point.world, radius: point.reachKm * BARY_FRAME, kind: 'barycenter', spec: { key, name: point.name, reachKm: point.reachKm } };
     }
     const planet = exoSystem.planets.find((item) => item.spec.key === key);
     if (planet?.world) {
@@ -940,6 +977,17 @@ function resolveWorld(key) {
     if (moon?.world) {
       return { key, name: moon.spec.name, position: moon.world, radius: moon.spec.radiusKm, kind: 'body', spec: moon.spec, generated: true };
     }
+  }
+  if (key === 'pluto:bary') {
+    const pluto = universe.get('pluto').position;
+    return { key, name: 'Pluto\u2013Charon barycenter', position: pluto.clone().lerp(universe.get('charon').position, CHARON_SHARE), radius: 19591 * BARY_FRAME, kind: 'barycenter', spec: { key, name: 'Pluto\u2013Charon barycenter', reachKm: 19591 } };
+  }
+  const pair = pairOf(key);
+  if (pair && key === pair.partnerKey) {
+    return { key, name: pair.name, position: pair.world, radius: pair.radius, kind: pair.kind, spec: pair.spec() };
+  }
+  if (pair && key === pair.baryKey) {
+    return { key, name: 'Barycenter', position: pair.home, radius: pair.sepKm * BARY_FRAME, kind: 'barycenter', spec: { key, name: 'Barycenter', reachKm: pair.sepKm } };
   }
   const dest = destByKey.get(key);
   if (!dest) return null;
@@ -996,6 +1044,12 @@ function resolveWorld(key) {
   }
   return null;
 }
+
+/**
+ * How big a barycentre counts as, against the distance between what circles it:
+ * arriving at twelve of its radii, like a star, has the whole pair in view.
+ */
+const BARY_FRAME = 0.17;
 
 function starWorld(dest) {
   if (dest.system?.world) return dest.system.world.clone();
@@ -1262,7 +1316,7 @@ function selectTarget(key, { fly = false, duration = 3200, mode = null, onArrive
       : resolved.kind === 'nebula' ? 2.6
       : resolved.kind === 'cluster' ? 2.2
       : resolved.kind === 'neutron-star' ? 70
-      : key === 'sun' || resolved.kind === 'star' ? 12
+      : key === 'sun' || resolved.kind === 'star' || resolved.kind === 'barycenter' ? 12
       : resolved.kind === 'craft' ? 5
       : giantMoon
         ? clamp(resolved.spec.orbitKm / (parentSpec.radiusKm * 0.42), 14, 32)
@@ -1320,6 +1374,12 @@ function unloadExo() {
   craft.forget(exoCraftKeys);
   for (const craftKey of exoCraftKeys) removeDestination(craftDestKey(craftKey));
   exoCraftKeys = [];
+  for (const sun of exoSystem.suns) {
+    if (!sun.star.hole) continue;
+    blackHoles.delete(sun.key);
+    sun.star.hole.group.removeFromParent();
+    disposeTree(sun.star.hole.group);
+  }
   exoSystem.dispose();
   exoSystem = null;
   // Whichever point stood in for the host star is the star again.
@@ -1340,9 +1400,15 @@ function maybeLoadExo(key) {
   if (point?.kind === 'gen') cosmos.hideStar(point.seed);
   else if (point?.kind === 'gaia') gaia?.hide(point.index);
   else if (point?.kind === 'member') deepObjects.hideStar(point);
-  extras.add(exoSystem.star.group);
-  if (exoSystem.companion) extras.add(exoSystem.companion.star.group);
-  if (exoSystem.companion?.twin) extras.add(exoSystem.companion.twin.star.group);
+  for (const sun of exoSystem.suns) {
+    extras.add(sun.star.group);
+    const { hole } = sun.star;
+    if (!hole) continue;
+    // One of its suns is a black hole, which is drawn with all the others.
+    hole.world = sun.world;
+    blackHoles.set(sun.key, hole);
+    extras.add(hole.group);
+  }
   for (const item of exoSystem.planets) extras.add(item.planet.group);
   for (const moon of exoSystem.moons) extras.add(moon.planet.group);
   // Bodies have to be somewhere before anything can be put in orbit around them.
@@ -1369,6 +1435,8 @@ function ensureStarMesh(resolved) {
   if (starMeshes.has(resolved.key)) return starMeshes.get(resolved.key);
   if (exoSystem?.key === resolved.key) return exoSystem.star;
   if(exoSystem?.get(resolved.key)?.star)return exoSystem.get(resolved.key).star;
+  const pair = pairOf(resolved.key);
+  if (pair) return pair.build();
   const { colour, intensity, look } = starProfile(resolved.dest);
   const star = new Star({ radiusKm: resolved.radius, colour, intensity, look });
   star.group.name = resolved.key;
@@ -1541,6 +1609,8 @@ function satellitesOf(key) {
  *
  * Rows want `key`, `name` and either `radiusKm` or a `note` to show instead.
  */
+const SUN_NOTES = { 'black-hole': 'companion black hole', 'neutron-star': 'companion neutron star' };
+
 function membersOf(key) {
   const dest = destByKey.get(key);
 
@@ -1563,9 +1633,11 @@ function membersOf(key) {
     const liveNames=[exoSystem.companion?.name,exoSystem.companion?.twin?.name];
     const companions = companionsOf(dest).filter(c=>!liveNames.includes(c.name));
     for (const c of [exoSystem?.companion, exoSystem?.companion?.twin]) {
-      if (c && !companions.some(row => row.key === c.key)) companions.push({key:c.key,name:c.name ?? c.star?.group.name ?? 'Companion star',radiusKm:c.star.radius,note:'companion star'});
+      if (c && !companions.some(row => row.key === c.key)) companions.push({key:c.key,name:c.name ?? c.star?.group.name ?? 'Companion star',radiusKm:c.star.radius,note:SUN_NOTES[c.star.kind] ?? 'companion star'});
     }
-    return [...planets, ...companions];
+    const middle = exoSystem.barycentres().filter((p) => p.stars.length)
+      .map((p) => ({ key: p.key, name: p.name, note: `what the ${p.stars.length === 2 ? 'two' : 'three'} circle` }));
+    return [...planets, ...companions, ...middle];
   }
   if (exoSystem) {
     // A planet of one: its moons, which are not destinations of their own but
@@ -1601,7 +1673,16 @@ function membersOf(key) {
   // A galaxy or a black hole: the stars filed under it, nearest first for the
   // hole since how far out they orbit is the thing that distinguishes them.
   if (dest?.kind === 'galaxy') return hostsIn((system) => system.galaxy === dest.name);
-  if (dest?.kind === 'black-hole') return hostsIn((system) => system.hole === dest.spec.key);
+  if (dest?.kind === 'black-hole') {
+    const pair = pairOf(key);
+    return [
+      ...(pair ? [
+        { key: pair.partnerKey, name: pair.name, radiusKm: pair.radius, note: SUN_NOTES[pair.kind] ?? 'companion star' },
+        { key: pair.baryKey, name: 'Barycenter', note: 'what the two circle' },
+      ] : []),
+      ...hostsIn((system) => system.hole === dest.spec.key),
+    ];
+  }
   return [];
 }
 
@@ -2010,6 +2091,8 @@ const copyMaterial = new ShaderMaterial({
   depthWrite: false,
 });
 const copyQuad = new FullScreenQuad(copyMaterial);
+/** Orbit lines move here while a hole is on screen, to be drawn after it. */
+const LINES_LAYER = 6;
 const holePass = new (class extends Pass {
   constructor() {
     super();
@@ -2019,16 +2102,34 @@ const holePass = new (class extends Pass {
     behindTarget.setSize(width, height);
   }
   render(r, writeBuffer, readBuffer) {
-    copyMaterial.uniforms.tDiffuse.value = readBuffer.texture;
-    r.setRenderTarget(behindTarget);
-    copyQuad.render(r);
     const mask = camera.layers.mask;
     const autoClear = r.autoClear;
-    camera.layers.set(BLACK_HOLE_LAYER);
     r.autoClear = false;
-    r.setRenderTarget(readBuffer);
-    r.render(scene, camera);
-    camera.layers.mask = mask;
+    // One at a time from the back, so that where two overlap the near one bends
+    // the light of the far one as well.
+    const holes = [...blackHoles.values()].filter((hole) => hole.group.visible && hole.mesh.visible)
+      .sort((a, b) => b.group.position.lengthSq() - a.group.position.lengthSq());
+    for (const hole of holes) hole.mesh.visible = false;
+    for (const hole of holes) {
+      copyMaterial.uniforms.tDiffuse.value = readBuffer.texture;
+      r.setRenderTarget(behindTarget);
+      copyQuad.render(r);
+      hole.mesh.visible = true;
+      camera.layers.set(BLACK_HOLE_LAYER);
+      r.setRenderTarget(readBuffer);
+      r.render(scene, camera);
+      camera.layers.mask = mask;
+      hole.mesh.visible = false;
+    }
+    for (const hole of holes) hole.mesh.visible = true;
+    // Drawn over the bent light rather than bent with it: an orbit is a mark on
+    // the map, and through the lens a plain circle came out in knots.
+    if (orbitLines.group.visible) {
+      camera.layers.set(LINES_LAYER);
+      r.setRenderTarget(readBuffer);
+      r.render(scene, camera);
+      camera.layers.mask = mask;
+    }
     r.autoClear = autoClear;
   }
 })();
@@ -2173,9 +2274,14 @@ const cameraFrame = {
       if (local) return out.copy(local).sub(this.offset);
       return out.copy(this.offset).negate();
     }
-    const there = exoSystem?.localOf(frameKey);
-    const here = there && exoSystem.localOf(this.key);
-    if (!here) return null;
+    let there = exoSystem?.localOf(frameKey);
+    let here = there && exoSystem.localOf(this.key);
+    if (!here) {
+      const pair = pairOf(frameKey);
+      there = pair?.localOf(frameKey);
+      here = pair?.localOf(this.key);
+    }
+    if (!here || !there) return null;
     out.copy(there).sub(here).sub(this.offset);
     if (local) out.add(local);
     return out;
@@ -2195,7 +2301,7 @@ function updateCameraFrame() {
     cameraFrame.key = null;
     return;
   }
-  cameraFrame.key = origin && (bodyFrames.get(origin) || destByKey.get(origin)?.kind==='star') ? origin : null;
+  cameraFrame.key = origin && (bodyFrames.get(origin) || destByKey.get(origin)?.kind==='star' || blackHoles.has(origin) || localOf(origin)) ? origin : null;
   cameraFrame.offset.copy(controls.originOffset);
 }
 
@@ -2231,16 +2337,54 @@ function exoFlux(luminositySol, au) {
  * their moons strung out as sparks round the star.
  */
 const tmpDot = new Vector3();
-function addExoDot(body, distanceKm, flux) {
+/** Disc size, in pixels, past which a world needs no glow to be seen. */
+const GLOW_GONE_PX = 12;
+
+/** The colour each of our own worlds is from far away. */
+const GLOW_TINTS = {
+  mercury: [0.8, 0.74, 0.68], venus: [1, 0.92, 0.72], earth: [0.42, 0.66, 1], moon: [0.86, 0.85, 0.82],
+  mars: [1, 0.52, 0.3], jupiter: [1, 0.83, 0.62], saturn: [1, 0.87, 0.58], uranus: [0.6, 0.93, 0.96],
+  neptune: [0.36, 0.55, 1], pluto: [0.92, 0.8, 0.68], io: [1, 0.9, 0.5], titan: [1, 0.72, 0.36],
+};
+
+/**
+ * The point of light a world is until it is close enough to be a disc. It
+ * shines by the light it really reflects, and never less than a findable glow
+ * while the camera is anywhere about its system.
+ */
+function addGlow(at, { spec, distanceKm, apparentPixels, flux, albedo, fromCentreKm, orbitKm, tint }) {
+  if (state.showGlow === false) return;
+  const near = clamp(2.2 - Math.log10(Math.max(fromCentreKm / Math.max(orbitKm, 1), 1)) * 1.2, 0, 1);
+  const size = clamp((Math.log10(Math.max(spec.radiusKm, 1)) - 2) / 2.4, 0, 1);
+  // Off the surface towards the camera, so the world does not cover its own glow.
+  tmpGlow.copy(at).multiplyScalar(1 - Math.min(1.3 * spec.radiusKm / Math.max(distanceKm, 1), 0.5));
+  distantBodies.addReflected(tmpGlow, tint ?? GLOW_TINTS[spec.key] ?? spec.atmosphere?.tint ?? [0.85, 0.82, 0.76], {
+    radiusKm: spec.radiusKm,
+    distanceKm,
+    flux,
+    albedo,
+    limit: 11.5 + 2.5 * Math.log10(Math.max(58 / Math.max(camera.fov, 1e-4), 1)),
+    beacon: size > 0 ? near * (0.3 + 0.55 * size) : 0,
+    fade: 1 - clamp((apparentPixels - 3) / (GLOW_GONE_PX - 3), 0, 1),
+  });
+}
+const tmpGlow = new Vector3();
+const tmpGlowAt = new Vector3();
+
+function addExoDot(body, distanceKm, flux, apparentPixels) {
   const palette = body.spec.palette;
   const tint = body.spec.atmosphere?.tint ?? (palette ? palette[0] : [0.8, 0.78, 0.74]);
   renderOffset(tmpDot, body.world, body.spec.key);
-  distantBodies.addReflected(tmpDot, tint, {
-    radiusKm: body.spec.radiusKm,
+  const parent = body.planetItem;
+  addGlow(tmpDot, {
+    spec: body.spec,
+    tint,
     distanceKm,
+    apparentPixels,
     flux,
     albedo: body.spec.atmosphere ? 0.45 : 0.25,
-    limit: 11.5 + 2.5 * Math.log10(Math.max(58 / Math.max(camera.fov, 1e-4), 1)),
+    fromCentreKm: tmpGlowAt.copy(controls.worldPosition).distanceTo(parent?.world ?? exoSystem.position),
+    orbitKm: parent ? body.spec.orbitKm : Math.max(...exoSystem.planets.map((p) => p.spec.orbitKm)),
   });
 }
 
@@ -2793,6 +2937,7 @@ function forEachBody(visit) {
     for (const moon of exoSystem.moons) consider(moon.spec.key, moon.world, moon.spec.radiusKm);
   }
   for (const [key, hole] of blackHoles) consider(key, hole.world, hole.rs);
+  for (const pair of holePairs) if (pair.star) consider(pair.partnerKey, pair.world, pair.radius);
   for (const dest of neutronStars) {
     const item = deepObjects.get(dest.key);
     consider(dest.key, item?.world, item?.radiusKm ?? 12);
@@ -3378,6 +3523,7 @@ function pickNamed(clientX, clientY) {
     for (const c of [exoSystem.companion, exoSystem.companion?.twin]) {
       if (c) consider(c.key, c.world, c.star.radius, 0, c.key);
     }
+    if (state.showOrbits) for (const p of exoSystem.barycentres()) consider(p.key, p.world, 1, 1.5, p.key);
     for (const item of exoSystem.planets) {
       if (item.world) consider(item.spec.key, item.world, item.spec.radiusKm, 0.7, item.spec.key);
     }
@@ -3656,6 +3802,11 @@ function collectLabelItems() {
     for (const sun of exoSystem.suns.slice(1)) {
       pushLabel({ key: sun.key, name: sun.name, position: sun.world, offset: labelOffset(sun.world, sun.key), radius: sun.star.radius, major: true });
     }
+    if (state.showOrbits) {
+      for (const p of exoSystem.barycentres()) {
+        pushLabel({ key: p.key, name: p.name, position: p.world, offset: labelOffset(p.world, p.key), radius: 1, major: true });
+      }
+    }
     for (const item of exoSystem.planets) {
       if (item.world) {
         pushLabel({
@@ -3752,6 +3903,41 @@ document.addEventListener("input", () => { inputQuietUntil = performance.now() +
 window.addEventListener('blur', () => { renderFocused = false; });
 window.addEventListener('focus', () => { renderFocused = true; lastFrame = performance.now(); quality.settle(800); });
 document.addEventListener('visibilitychange', () => { lastFrame = performance.now(); quality.settle(800); });
+
+let warp = null;
+function startWarp() {
+  const made = new Warp([
+    { points: deepField.stars, material: deepField.starMaterial },
+    { points: cosmos.starPoints, material: cosmos.starMaterial },
+  ]);
+  scene.add(made.group);
+  return made;
+}
+
+/** The star beside a catalogued black hole, once the camera is near enough for it to be one. */
+function drawPartner(pair, now, pixelsPerRadian, cam) {
+  if (pair.kind !== 'star') return;
+  const near = pair.world.distanceTo(cam) < pair.sepKm * 4e4 && state.showBlackHoles;
+  if (!near && !pair.star) return;
+  const fresh = !pair.star;
+  const star = pair.build();
+  if (fresh) extras.add(star.group);
+  star.group.visible = near;
+  if (!near) return;
+  placeRelative(star.group, pair.world, pair.partnerKey);
+  tmpCameraLocal.copy(star.group.position).negate();
+  const distance = tmpCameraLocal.length();
+  star.update({
+    cameraLocal: tmpCameraLocal,
+    time: now / 1000,
+    distanceKm: distance,
+    pixelsPerRadian,
+    visibility: pointVisibility(pair.luminositySol, distance),
+    magnitude: apparentMagnitude(pair.luminositySol, distance),
+    // Exposed for a camera a few times further out than the pair is wide.
+    brightness: exoSunIntensity((pair.sepKm * 3 / Math.max(distance, 1)) ** 2, 1, state.exposure),
+  });
+}
 
 function frame(now) {
   requestAnimationFrame(frame);
@@ -3913,9 +4099,7 @@ function frame(now) {
     // kiloparsec, where it had been a blazing point out to the edge of the
     // universe.
     visibility: pointVisibility(1, sunDistance, 8.7 + 2.5 * Math.log10(Math.max(58 / Math.max(camera.fov, 1e-4), 1))),
-    // The glare is how a star looks to someone standing in its light, not a
-    // marker for one being flown to.
-    flare: true,
+    magnitude: apparentMagnitude(1, sunDistance),
   });
   considerUpgrade('sun', (SUN.radiusKm / sunDistance) * pixelsPerRadian * 2);
 
@@ -3953,22 +4137,21 @@ function frame(now) {
     const hideEarth = state.viewFromEarth && key === 'earth';
     const visible = !hideEarth && (apparentPixels > 0.35 || key === state.target || isParent);
     planet.group.visible = visible;
-    if (!visible) {
-      if (!hideEarth && apparentPixels > 0.012 && apparentPixels < 3.5 && key !== 'sun') {
-        const tint = planet.spec.atmosphere
-          ? planet.spec.atmosphere.tint
-          : [0.85, 0.82, 0.76];
-        const au = bodyState.position.distanceTo(sunState.position) / 149597870.7;
-        distantBodies.addReflected(planet.group.position, tint, {
-          radiusKm: planet.radius,
-          distanceKm: distance,
-          flux: 1 / Math.max(au * au, 1e-9),
-          albedo: Math.min(0.9, 0.35 * (planet.spec.albedoBoost ?? 1)),
-          limit: 11.5 + 2.5 * Math.log10(Math.max(58 / Math.max(camera.fov, 1e-4), 1)),
-        });
-      }
-      continue;
+    if (!hideEarth && apparentPixels < GLOW_GONE_PX && key !== 'sun') {
+      const au = bodyState.position.distanceTo(sunState.position) / 149597870.7;
+      const parentAt = planet.spec.parent && planet.spec.parent !== 'sun' ? universe.get(planet.spec.parent)?.position : null;
+      addGlow(planet.group.position, {
+        spec: planet.spec,
+        distanceKm: distance,
+        apparentPixels,
+        flux: 1 / Math.max(au * au, 1e-9),
+        albedo: Math.min(0.9, 0.35 * (planet.spec.albedoBoost ?? 1)),
+        // Neptune's orbit, or a moon's own round its planet.
+        fromCentreKm: cam.distanceTo(parentAt ?? sunState.position),
+        orbitKm: parentAt ? planet.spec.orbitKm : 4.5e9,
+      });
     }
+    if (!visible) continue;
 
     const inverse = tmpQuaternionInverse(bodyState.orientation);
     tmpCameraLocal.applyQuaternion(inverse);
@@ -4139,71 +4322,39 @@ function frame(now) {
   if (exoSystem) {
     exoSystem.place(state.date, cam);
     placeRelative(exoSystem.star.group, exoSystem.position, exoSystem.key);
-    cameraLocalIn(exoSystem.position, exoSystem.key, tmpCameraLocal);
-    const hostDist = tmpCameraLocal.length();
     // Exposure adapts to the orbit being visited, exactly as it does at home,
     // so a world taking hundreds of Earths' flux reads as a lit planet rather
     // than a white disc.
     const hostLum = exoSystem.luminositySol ?? 1;
     const exoReference = exoReferenceFlux(exoSystem, state.target, hostLum, cam);
-    exoSystem.star.update({
-      lensTransmission: targetLensTransmission(exoSystem.position, exoSystem.star.radius, cam),
-      cameraLocal: tmpCameraLocal,
-      time: now / 1000,
-      distanceKm: hostDist,
-      pixelsPerRadian,
-      visibility: pointVisibility(hostLum, hostDist, 8.7 + 2.5 * Math.log10(Math.max(58 / Math.max(camera.fov, 1e-4), 1))),
-      brightness: exoSunIntensity(
-        exoFlux(hostLum, hostDist / 149597870.7),
-        exoReference,
-        state.exposure,
-      ),
-      flare: true,
-    });
-    // Always drawn. A host star seen from one of its own planets is the one
-    // thing in that sky you cannot be without, and it is a point source out
-    // past a few au, which is exactly where a size threshold would drop it.
-    exoSystem.star.group.visible = true;
-    const companion = exoSystem.companion;
-    if (companion) {
-      renderOffset(companion.star.group.position, companion.world, exoSystem.key, companion.local);
-      tmpCameraLocal.copy(companion.star.group.position).negate();
-      const d = tmpCameraLocal.length();
-      companion.star.update({
-        lensTransmission: targetLensTransmission(companion.world, companion.star.radius, cam),
+    const deepest = 8.7 + 2.5 * Math.log10(Math.max(58 / Math.max(camera.fov, 1e-4), 1));
+    // Always drawn, every star of the system the same way. A host star seen from
+    // one of its own planets is the one thing in that sky you cannot be without,
+    // and it is a point past a few au, where a size threshold would drop it.
+    for (const sun of exoSystem.suns) {
+      const { world } = sun;
+      renderOffset(sun.star.group.position, world, sun.key);
+      tmpCameraLocal.copy(sun.star.group.position).negate();
+      const distance = tmpCameraLocal.length();
+      sun.star.update({
+        lensTransmission: targetLensTransmission(world, sun.star.radius, cam),
         cameraLocal: tmpCameraLocal,
         time: now / 1000,
-        distanceKm: d,
+        distanceKm: distance,
         pixelsPerRadian,
-        visibility: pointVisibility(companion.luminositySol, d, 8.7 + 2.5 * Math.log10(Math.max(58 / Math.max(camera.fov, 1e-4), 1))),
-        brightness: exoSunIntensity(exoFlux(companion.luminositySol, d / 149597870.7), exoReference, state.exposure),
-        flare: true,
+        visibility: pointVisibility(sun.luminositySol, distance, deepest),
+        magnitude: apparentMagnitude(sun.luminositySol, distance),
+        cameraQuaternion: camera.quaternion,
+        brightness: exoSunIntensity(exoFlux(sun.luminositySol, distance / 149597870.7), exoReference, state.exposure),
       });
-      companion.star.group.visible = true;
-      const twin = companion.twin;
-      if (twin) {
-        renderOffset(twin.star.group.position, twin.world, exoSystem.key, twin.local);
-        tmpCameraLocal.copy(twin.star.group.position).negate();
-        const dt = tmpCameraLocal.length();
-        twin.star.update({
-          lensTransmission: targetLensTransmission(twin.world, twin.star.radius, cam),
-          cameraLocal: tmpCameraLocal,
-          time: now / 1000,
-          distanceKm: dt,
-          pixelsPerRadian,
-          visibility: pointVisibility(twin.luminositySol, dt, 8.7 + 2.5 * Math.log10(Math.max(58 / Math.max(camera.fov, 1e-4), 1))),
-          brightness: exoSunIntensity(exoFlux(twin.luminositySol, dt / 149597870.7), exoReference, state.exposure),
-          flare: true,
-        });
-        twin.star.group.visible = true;
-      }
+      sun.star.group.visible = true;
     }
     for (const item of exoSystem.planets) {
       const distance = cameraLocalIn(item.world, item.spec.key, tmpCameraLocal).length();
       const apparentPixels = (item.spec.radiusKm / distance) * pixelsPerRadian * 2;
       item.planet.group.visible = apparentPixels > 0.7;
       const light = exoSystem.lightAt(item.local);
-      if (apparentPixels < 3) addExoDot(item, distance, light.flux);
+      if (apparentPixels < GLOW_GONE_PX) addExoDot(item, distance, light.flux, apparentPixels);
       if (!item.planet.group.visible) continue;
       // Once, and only for a world close enough to be worth it: the waterline
       // has to be measured against this planet's own relief.
@@ -4249,7 +4400,7 @@ function frame(now) {
       const apparentPixels = (moon.spec.radiusKm / distance) * pixelsPerRadian * 2;
       moon.planet.group.visible = apparentPixels > 0.7;
       const light = exoSystem.lightAt(moon.local);
-      if (apparentPixels < 3) addExoDot(moon, distance, light.flux);
+      if (apparentPixels < GLOW_GONE_PX) addExoDot(moon, distance, light.flux, apparentPixels);
       if (!moon.planet.group.visible) continue;
       placeRelative(moon.planet.group, moon.world, moon.spec.key);
       exoSunDirection(tmpSunLocal, moon.local);
@@ -4268,7 +4419,7 @@ function frame(now) {
       });
     }
   }
-  distantBodies.end(drawRatio());
+  distantBodies.end(drawRatio(), skyClear);
   if (!state.showDistantMarkers) distantBodies.object.visible = false;
   orbitLines.update({
     visible: state.showOrbits,
@@ -4276,6 +4427,10 @@ function frame(now) {
     date: state.date,
     exoSystem,
     place: placeRelative,
+    holePairs: holePairs.filter((pair) => pair.home.distanceTo(cam) < pair.sepKm * 400),
+    pixelsPerRadian,
+    facing: camera.quaternion,
+    whereIs: (key) => resolveWorld(key).position,
     nearHome: cam.distanceTo(sunState.position) < 3e10,
   });
 
@@ -4304,7 +4459,7 @@ function frame(now) {
 
   if (resolved?.kind === 'star' && resolved.key !== 'sun') {
     const mesh = ensureStarMesh(resolved);
-    if (mesh && exoSystem?.key !== resolved.key && !exoSystem?.get(resolved.key)?.star) {
+    if (mesh && exoSystem?.key !== resolved.key && !exoSystem?.get(resolved.key)?.star && !pairOf(resolved.key)) {
       placeRelative(mesh.group, resolved.position,resolved.key);
       cameraLocalIn(resolved.position,resolved.key,tmpCameraLocal);
       mesh.update({
@@ -4312,16 +4467,21 @@ function frame(now) {
         time: now / 1000,
         distanceKm: tmpCameraLocal.length(),
         pixelsPerRadian,
-        flare: true,
+        magnitude: apparentMagnitude((resolved.profile ?? starProfile(resolved.dest)).luminositySol, tmpCameraLocal.length()),
+        brightness: (resolved.profile ?? starProfile(resolved.dest)).luminositySol * (149597870.7 / Math.max(tmpCameraLocal.length(), 1)) ** 2,
       });
     }
   }
 
   // Seconds from J2000 on the simulation's clock, for what orbits the holes.
   const simSeconds = (state.date.getTime() - 946728000000) / 1000;
-  for (const hole of blackHoles.values()) {
-    placeRelative(hole.group, hole.world);
-    tmpCameraLocal.copy(cam).sub(hole.world).applyQuaternion(tmpQuaternionInverse(hole.group.quaternion));
+  for (const pair of holePairs) {
+    pair.place(simSeconds);
+    drawPartner(pair, now, pixelsPerRadian, cam);
+  }
+  for (const [key, hole] of blackHoles) {
+    placeRelative(hole.group, hole.world, key);
+    tmpCameraLocal.copy(hole.group.position).negate().applyQuaternion(tmpQuaternionInverse(hole.group.quaternion));
     hole.update({
       cameraLocal: tmpCameraLocal,
       time: now / 1000,
@@ -4396,6 +4556,17 @@ function frame(now) {
     farKm: 1e22,
   });
   skyClear = starsLeft;
+  warp ??= startWarp();
+  warp.update({
+    camera: cam,
+    dt,
+    travelling: controls.flying || controls.mode === 'roam' || controls.mode === 'pilot',
+    clear: starsLeft,
+    width: renderer.domElement.width,
+    height: renderer.domElement.height,
+    pixelRatio: drawRatio(),
+    enabled: state.showStreaks !== false,
+  });
   veilSky(starsLeft < 0.06);
   if (gaia) {
     gaia.points.visible = deepField.showStars && fromSun < 8000 * PC_KM && starsLeft > 0.3;
@@ -4450,6 +4621,10 @@ function frame(now) {
     hole.setBehind(behindTarget.texture);
   }
   holePass.enabled = holeDrawn;
+  if (orbitLines.group.visible) {
+    const layer = holeDrawn ? LINES_LAYER : 0;
+    orbitLines.group.traverse((line) => line.layers.set(layer));
+  }
   if (exoSystem) for (const item of exoSystem.planets) {
     if (item.planet.group.visible) {
       item.planet.skyRadianceCache?.update(renderer);

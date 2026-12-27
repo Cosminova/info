@@ -1003,7 +1003,7 @@ function fieldLines(shells, azimuths) {
   return geometry;
 }
 
-class NeutronStar {
+export class NeutronStar {
   constructor(spec) {
     this.spec = spec;
     this.world = deepObjectWorld(spec);

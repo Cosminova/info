@@ -329,6 +329,21 @@ function dwarfOfMass(massSol) {
 }
 
 /** A partner for a star: usually a lighter dwarf, now and then a burnt-out core. */
+/**
+ * What some partners have become. The heaviest stars burn out first and leave a
+ * neutron star or a black hole beside the one still shining; far commoner here
+ * than in the sky, where a hundred systems would hold none, because they are
+ * worth coming across. Drawn from its own seed, so no other system changes.
+ */
+function collapsed(seed, tag, partner) {
+  const random = seededRandom((seed ^ hashName(tag) ^ 0x51ed270b) >>> 0);
+  const roll = random();
+  if (roll > 0.15) return partner;
+  if (roll > 0.07) return { cls: 'neutron-star', teff: 3e4, massSol: 1.2 + random() * 0.8, radiusSol: 1.7e-5, lumSol: 1e-4 };
+  const massSol = 5 + random() ** 2 * 35;
+  return { cls: 'black-hole', teff: 2e4, massSol, radiusSol: massSol * 4.24e-6, lumSol: 1e-4 };
+}
+
 function partnerOf(random, massSol) {
   if (random() < 0.1) {
     const teff = 7000 + random() * 18000;
@@ -383,7 +398,7 @@ function multiplicity(seed, host, star, planets) {
     .slice(0, count)
     .map((p) => ({ ...p, moons: p.moons.slice(0, 5) }));
 
-  const B = partnerOf(random, star.massSol);
+  const B = collapsed(seed, 'B', partnerOf(random, star.massSol));
   const wideAu = Math.max(10 ** (1.05 + random() * 1.35), star.radiusSol * 0.00465047 * 25);
   const out = { companion: B, twin: null, planets: [] };
   const all = [star, B];
@@ -398,7 +413,7 @@ function multiplicity(seed, host, star, planets) {
   }
   B.separationAu = wideAu;
   if (triple) {
-    const C = partnerOf(random, B.massSol);
+    const C = collapsed(seed, 'C', partnerOf(random, Math.min(B.massSol, 6)));
     all.push(C);
     out.twin = C;
     if (random() < 0.5) {
@@ -466,6 +481,26 @@ export function properName(random) {
 }
 
 /**
+ * Now and then a rocky world has a moon nearly its own size, the way Pluto has
+ * Charon, and the two circle a point in the space between them.
+ */
+function doubleWorlds(seed, planets) {
+  const random = seededRandom((seed ^ 0x3c6ef372) >>> 0);
+  for (const planet of planets) {
+    const roll = random();
+    const size = 0.5 + random() * 0.4;
+    const reach = 9 + random() * 14;
+    if (planet.radiusEarth > 2 || planet.aAu < 0.25 || roll > 0.11) continue;
+    const aKm = planet.radiusEarth * 6371 * reach;
+    const massKg = planet.massEarth * (1 + size ** 3) * 398600;
+    planet.moons = [{
+      name: `${planet.name}1`, radiusEarth: planet.radiusEarth * size, massEarth: planet.massEarth * size ** 3,
+      aAu: aKm / 149597870.7, periodDays: 2 * Math.PI * Math.sqrt(aKm ** 3 / massKg) / 86400, inclinationDeg: random() * 6,
+    }];
+  }
+}
+
+/**
  * A star of the procedural universe, in the shape the system renderer takes.
  * `seed` is the star's identity — its cell and index — so the same point of
  * light always unfolds into the same planets.
@@ -484,6 +519,7 @@ export function inventStarSystem(seed, { absMag, name, world, region, bv, suffix
   }
   const host = `${name ?? properName(random)}${suffix}`;
   const alone = inventPlanetsFor(random, host, star);
+  doubleWorlds(seed || 1, alone);
   const multiple = multiplicity(seed || 1, host, star, alone);
   return {
     host,

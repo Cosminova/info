@@ -21,12 +21,13 @@ const VERTEX = /* glsl */ `
   attribute vec3 color;
   uniform float uPixelRatio;
   varying vec3 vColor;
+  varying float vPixels;
   void main() {
     vColor = color;
     vec4 mv = modelViewMatrix * vec4(position, 1.0);
     gl_Position = projectionMatrix * mv;
-    gl_PointSize = size * uPixelRatio;
-    gl_PointSize = clamp(gl_PointSize, 1.5, 22.0);
+    gl_PointSize = clamp(size * uPixelRatio, 1.5, 96.0);
+    vPixels = gl_PointSize;
     #include <logdepthbuf_vertex>
   }
 `;
@@ -35,13 +36,22 @@ const FRAGMENT = /* glsl */ `
   #include <common>
   #include <logdepthbuf_pars_fragment>
   varying vec3 vColor;
+  varying float vPixels;
+  uniform float uPixelRatio;
+  uniform float uClear;
   void main() {
     #include <logdepthbuf_fragment>
     vec2 p = gl_PointCoord * 2.0 - 1.0;
     float r = length(p);
     if (r > 1.0) discard;
-    float core = exp(-r * r * 3.4);
-    gl_FragColor = vec4(vColor * core, core);
+    // A hard bright point in a soft glow of its own colour: a world catching
+    // the light, told from a star by its colour and its calm.
+    float px = r * vPixels * 0.5 / uPixelRatio;
+    float core = exp(-px * px * 0.55);
+    float glow = exp(-r * r * 5.0) * 0.16 + 0.3 / (1.0 + px * px * 0.35);
+    glow *= (1.0 - r) * (1.0 - r);
+    vec3 light = vColor * glow + mix(vColor, vec3(dot(vColor, vec3(0.3333))), 0.35) * core;
+    gl_FragColor = vec4(light * uClear, 1.0);
   }
 `;
 
@@ -55,7 +65,7 @@ export function createDistantBodies() {
   geometry.setAttribute('size', new BufferAttribute(sizes, 1));
 
   const material = new ShaderMaterial({
-    uniforms: { uPixelRatio: { value: 1 } },
+    uniforms: { uPixelRatio: { value: 1 }, uClear: { value: 1 } },
     vertexShader: VERTEX,
     fragmentShader: FRAGMENT,
     transparent: true,
@@ -92,25 +102,31 @@ export function createDistantBodies() {
      * apparent magnitude of a sphere of this radius and albedo, lit by `flux`
      * (Earth's sunlight = 1), seen from `distanceKm`. A moon beside its planet
      * is a bright spark, and a far planet of the same size a faint one.
+     *
+     * `beacon` is the least it is shown at, 0-1, so the worlds of the system
+     * being looked over can always be found; `fade` takes the point away as
+     * the body itself grows big enough to see.
      */
-    addReflected(rel, rgb, { radiusKm, distanceKm, flux, albedo = 0.3, limit = 10.5 }) {
+    addReflected(rel, rgb, { radiusKm, distanceKm, flux, albedo = 0.3, limit = 10.5, beacon = 0, fade = 1 }) {
       if (count >= MAX) return;
       const reflected = Math.max(flux, 1e-12) * albedo * (radiusKm / Math.max(distanceKm, 1)) ** 2;
       const magnitude = -2.5 * Math.log10(Math.max(reflected, 1e-30)) - 26.74;
-      const shown = Math.min(1, Math.max(0, (limit - magnitude) / 4));
+      const shown = Math.max(Math.min(1, Math.max(0, (limit - magnitude) / 4)), beacon) * fade;
       if (shown <= 0.01) return;
-      const bright = Math.min(1, Math.max(0, (limit - 4 - magnitude) / 10));
+      const bright = Math.max(Math.min(1, Math.max(0, (limit - 4 - magnitude) / 10)), beacon * 0.45);
       const i = count++;
       positions[i * 3] = rel.x;
       positions[i * 3 + 1] = rel.y;
       positions[i * 3 + 2] = rel.z;
-      const gain = shown * (2 + 26 * bright);
+      const gain = shown * (1.2 + 9 * bright);
       colors[i * 3] = rgb[0] * gain;
       colors[i * 3 + 1] = rgb[1] * gain;
       colors[i * 3 + 2] = rgb[2] * gain;
-      sizes[i] = 1.8 + 4.2 * bright;
+      sizes[i] = 7 + 26 * bright;
     },
-    end(pixelRatio) {
+    /** @param clear 0-1, how much of the night sky shows through the air. */
+    end(pixelRatio, clear = 1) {
+      material.uniforms.uClear.value = clear;
       material.uniforms.uPixelRatio.value = pixelRatio;
       geometry.setDrawRange(0, count);
       geometry.attributes.position.needsUpdate = true;

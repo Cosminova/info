@@ -67,6 +67,7 @@ const SURFACE_FRAGMENT = /* glsl */ `
   uniform vec2 uLimb;
   uniform float uSeed;
   uniform float uLumpy;
+  uniform float uWhite;
 
   varying vec3 vDir;
   varying float vLift;
@@ -87,15 +88,36 @@ const SURFACE_FRAGMENT = /* glsl */ `
     gy.x -= floor(gy.x + 0.5);
     vec3 base = uHasMap > 0.5 ? textureGrad(uMap, uv, gx, gy).rgb : uColour;
 
-    // Convective granulation: a fine boiling field over larger supergranules,
-    // its scale and contrast set by the star (see starLook in stellar.js). The
-    // lanes between granules are cooler, so they go redder as well as darker.
-    float gran = fbmd(dir * uGranScale + vec3(uSeed, uTime * 0.03, 0.0), 5, 2.03, 0.52).x;
-    float cells = fbmd(dir * uGranScale * 0.17 + vec3(uTime * 0.012, uSeed, 0.0), 4, 2.1, 0.5).x;
-    float supergran = fbmd(dir * max(uGranScale * 0.043, 1.5) + uSeed, 3, 2.07, 0.45).x;
-    float texture = 0.38 * gran + 0.16 * cells + 0.10 * supergran;
-    base *= max(1.0 + (texture - 0.32) * uGranContrast * 2.2, 0.5);
-    base *= mix(vec3(1.0), vec3(1.0, 0.86, 0.72), (1.0 - gran) * uGranContrast * 0.35);
+    float mu = clamp(dot(dir, normalize(uCameraLocal)), 0.0, 1.0);
+    // Grain finer than a pixel would only shimmer.
+    float grainShown = 1.0 - smoothstep(0.25, 0.9, length(fwidth(dir)) * uGranScale);
+    float gran = grainShown > 0.0 ? fbmd(dir * uGranScale + vec3(uSeed, uTime * 0.03, 0.0), 4, 2.03, 0.52).x * grainShown : 0.0;
+
+    if (uHasMap > 0.5) {
+      base *= max(1.0 + gran * uGranContrast * 0.7, 0.5);
+    } else {
+      // Gas welling up and sinking back at several sizes at once, each carried
+      // sideways by the one above it so it reads as flowing and not as clouds.
+      vec4 flow = fbmd(dir * 2.3 + vec3(uSeed, uTime * 0.004, -uSeed), 3, 2.1, 0.5);
+      vec3 p = dir + flow.yzw * 0.045;
+      vec4 swirl = fbmd(p * 7.0 + vec3(-uTime * 0.008, uSeed, 0.0), 4, 2.1, 0.55);
+      p += swirl.yzw * 0.007;
+      float cells = fbmd(p * 31.0 + vec3(0.0, uTime * 0.015, uSeed), 4, 2.1, 0.55).x;
+      float heat = flow.x * 0.55 + swirl.x * 0.6 + cells * 0.4 + gran * 0.35;
+      if (uLumpy > 0.0) heat += clamp(vLift * 3.0, -0.6, 0.6) * min(uLumpy * 18.0, 1.0);
+      heat *= uGranContrast * 2.2;
+      heat /= 1.0 + 0.55 * abs(heat);
+
+      // Cooler gas is darker and a deeper colour, hotter gas brighter and
+      // nearer white, which is what makes a disc look like it is glowing.
+      vec3 cold = uColour * uColour / max(max(uColour.r, uColour.g), uColour.b) * 0.42;
+      vec3 hotter = mix(uColour, vec3(1.0), 0.12 + 0.45 * uWhite) * 1.75;
+      base = heat < 0.0 ? mix(uColour, cold, min(-heat * 1.35, 1.0)) : mix(uColour, hotter, min(heat * 1.15, 1.0));
+
+      // Active regions: bright knots strung along the edges of the spot belts.
+      float knots = smoothstep(0.32, 0.75, swirl.x + 0.35 * flow.x) * uSpots;
+      base += hotter * knots * (0.6 + 0.8 * abs(cells));
+    }
 
     // Starspots: dark, cool umbrae inside a lighter penumbra, in belts either
     // side of the equator the way the Sun's sit, wider on a heavily spotted star.
@@ -105,22 +127,16 @@ const SURFACE_FRAGMENT = /* glsl */ `
     float umbra = smoothstep(0.78 - uSpots * 0.5, 0.84 - uSpots * 0.5, field) * belt * step(0.001, uSpots);
     base *= mix(vec3(1.0), vec3(0.62, 0.5, 0.4), spotMask * 0.7);
     base *= mix(vec3(1.0), vec3(0.32, 0.22, 0.16), umbra);
-    float faculae = smoothstep(0.55, 0.9, gran) * (1.0 - spotMask) * uGranContrast;
-    base += uColour * faculae * 0.45;
-    // Where the cells rise the gas is hotter and brighter, where it sinks dark
-    // and red: the mottling a supergiant's disc is covered in.
-    if (uLumpy > 0.0) {
-      float heave = clamp(vLift * 2.4, -1.0, 1.0);
-      vec3 mottle = mix(vec3(0.6, 0.44, 0.32), vec3(1.55, 1.36, 1.05), smoothstep(-0.8, 0.8, heave));
-      base *= mix(vec3(1.0), mottle, min(uLumpy * 18.0, 1.0));
-    }
 
     // Quadratic limb darkening, coefficients by temperature.
-    float mu = clamp(dot(dir, normalize(uCameraLocal)), 0.0, 1.0);
     float limb = max(1.0 - uLimb.x * (1.0 - mu) - uLimb.y * (1.0 - mu) * (1.0 - mu), 0.05);
     // The limb of a cool star is redder as well as darker: you are seeing
     // higher, cooler layers there.
     base *= mix(vec3(1.0), vec3(1.0, 0.8, 0.62), (1.0 - mu) * uLimb.x * 0.6);
+    // Looking straight down into a star you see its hottest light, and at the
+    // very edge the thin red-lit layer above the surface.
+    if (uHasMap < 0.5) base = mix(base, vec3(dot(base, vec3(0.3333))) * 1.25, 0.34 * mu * mu * uWhite);
+    base += uColour * pow(1.0 - mu, 5.0) * 0.55;
 
     gl_FragColor = vec4(base * uIntensity * limb, 1.0);
   }
@@ -133,8 +149,12 @@ const CORONA_VERTEX = /* glsl */ `
   uniform float uScale;
   uniform float uLensOffset;
   varying vec2 vUv;
+  varying vec3 vAround;
   void main() {
     vUv = position.xy;
+    // Which way out from the star this is in space, so what stands on its limb
+    // turns with the view instead of being painted on the lens.
+    vAround = transpose(mat3(viewMatrix)) * vec3(position.xy, 0.0);
     // View-space billboard so the corona always faces us.
     vec4 centre = modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0);
     // Move along the eye-to-source ray, preserving the projected centre and
@@ -165,7 +185,21 @@ const CORONA_FRAGMENT = /* glsl */ `
   uniform float uDiscFraction;   // photosphere radius as a fraction of the quad
   uniform float uShell;
   uniform float uSeed;
+  uniform float uTime;
+  uniform float uFlames;
   varying vec2 vUv;
+  varying vec3 vAround;
+
+  float noise3(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    vec4 k = vec4(0.0, 1.0, 57.0, 113.0);
+    float n = dot(i, k.yzw);
+    #define NH(o) fract(sin(n + (o)) * 43758.5453)
+    return mix(mix(mix(NH(0.0), NH(1.0), f.x), mix(NH(57.0), NH(58.0), f.x), f.y),
+               mix(mix(NH(113.0), NH(114.0), f.x), mix(NH(170.0), NH(171.0), f.x), f.y), f.z);
+  }
 
   float shellHash(float n) { return fract(sin(n) * 43758.5453); }
 
@@ -204,18 +238,25 @@ const CORONA_FRAGMENT = /* glsl */ `
     // bright source spreads through a real optic.
     float glow = exp(-s * 7.0) * 0.9 + exp(-s * 1.7) * 0.22;
 
-    // Coronal streamers, as a sum of three harmonics that share no common
-    // factor. A single cosine, which is what this was, produces a fixed number
-    // of identical spokes and reads unmistakably as a pinwheel; beating three
-    // together gives lobes of differing width and spacing that never repeat
-    // around the disc. They also grow outwards from the limb, because that is
-    // where a real corona has structure — the photosphere itself is smooth.
-    float angle = atan(vUv.y, vUv.x);
-    float streamers = 1.0
-      + 0.10 * sin(angle * 3.0 + 1.3)
-      + 0.07 * sin(angle * 7.0 + 0.6)
-      + 0.05 * sin(angle * 11.0 + 2.2);
-    glow *= mix(1.0, streamers, smoothstep(0.0, 0.35, s));
+    // Streamers: broad rays of the outer atmosphere drawn out by the wind,
+    // fixed to the star, growing outwards from a smooth limb.
+    vec3 around = normalize(vAround + 1e-6);
+    float rays = noise3(around * 4.0 + uSeed) * 0.6 + noise3(around * 11.0 - uSeed) * 0.3 + noise3(around * 29.0) * 0.22;
+    glow *= mix(1.0, 0.35 + 1.25 * rays * rays * 1.6, smoothstep(0.0, 0.3, s));
+
+    // Prominences: arches and tongues of glowing gas standing on the limb.
+    float flames = 0.0;
+    float rise = d / max(uDiscFraction, 1e-4) - 1.0;
+    if (uFlames > 0.0 && rise > -0.02 && rise < 0.3) {
+      float where = smoothstep(0.66, 0.86, noise3(around * 6.0 + uSeed * 1.7 + uTime * 0.002));
+      float reach = 0.012 + 0.15 * where;
+      // Threads that lean over as they climb, brightest where they turn.
+      vec3 lean = around + vec3(rise, -rise, rise) * (noise3(around * 9.0 + uSeed) - 0.5) * 3.0;
+      float thread = 1.0 - abs(noise3(lean * 46.0 + vec3(uSeed, rise * 14.0 - uTime * 0.03, 0.0)) * 2.0 - 1.0);
+      float fine = 1.0 - abs(noise3(lean * 120.0 + vec3(rise * 40.0, 0.0, uTime * 0.05)) * 2.0 - 1.0);
+      flames = pow(thread, 5.0) * (0.35 + 0.65 * fine * fine) * where * pow(max(1.0 - rise / reach, 0.0), 0.8) * uFlames;
+      flames += exp(-max(rise, 0.0) * 110.0) * 0.22 * uFlames;
+    }
 
     // Faded to nothing at the billboard's edge. Left to itself the outer halo is
     // still a few per cent bright where the quad ends, and cutting it there drew
@@ -227,16 +268,19 @@ const CORONA_FRAGMENT = /* glsl */ `
     glow *= smoothstep(uDiscFraction * 0.8, uDiscFraction * 1.04, d);
 
     vec3 dust = vec3(1.0, 0.55, 0.28) * shellLight * 0.35 * smoothstep(uDiscFraction * 1.1, uDiscFraction * 1.5, d);
-    gl_FragColor = vec4(uColour * uIntensity * glow + dust * uIntensity, 1.0);
+    vec3 fire = mix(uColour, uColour * vec3(1.0, 0.42, 0.3), 0.6) * flames * smoothstep(uDiscFraction * 0.99, uDiscFraction * 1.01, d);
+    gl_FragColor = vec4(uColour * uIntensity * glow + (dust + fire * 5.0) * uIntensity, 1.0);
   }
 `;
 
+/** How the lens is set, for every star at once: strength, and how much of a camera it is. */
+export const starOptics = { glare: { value: 1 }, spikes: { value: 1 } };
+
 /*
- * The glare a bright star throws across the lens: a wide soft halo, four
- * diffraction spikes from the vanes holding a secondary mirror, and a faint
- * ghost ring. Sized in pixels from the light arriving, so a host star seen from
- * its own planet floods a good part of the frame and a far one is a spiked
- * point, which is how a camera rather than a diagram sees a star.
+ * The glare a bright star throws in an eye or a lens: a blinding core, light
+ * falling away smoothly around it, a burst of fine rays of every length, and
+ * thin spikes from the edges of the aperture. Sized in pixels from the light
+ * arriving, so it starts as the star's own point and grows as you close in.
  */
 const FLARE_FRAGMENT = /* glsl */ `
   precision highp float;
@@ -247,10 +291,22 @@ const FLARE_FRAGMENT = /* glsl */ `
   uniform vec3 uColour;
   uniform float uIntensity;
   uniform float uSpikes;
+  uniform float uLensSpikes;
   uniform float uResolved;
   uniform float uAngle;
   uniform float uDiscFraction;
+  uniform float uPixels;
   varying vec2 vUv;
+
+  float hash1(float n) { return fract(sin(n * 12.9898) * 43758.5453); }
+  // Noise round a circle that meets itself.
+  float ring(float turn, float count, float seed) {
+    float x = turn * count;
+    float i = floor(x);
+    float f = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(hash1(mod(i, count) + seed), hash1(mod(i + 1.0, count) + seed), f);
+  }
 
   void main() {
     float d = length(vUv);
@@ -258,38 +314,40 @@ const FLARE_FRAGMENT = /* glsl */ `
 
     #include <logdepthbuf_fragment>
 
-    float limb = clamp((d - uDiscFraction) / max(1.0 - uDiscFraction, 1e-3), 0.0, 1.0);
-    float edge = pow(1.0 - d, 2.0);
-    float halo = (exp(-limb * 10.0) * 0.5 + exp(-limb * 3.5) * 0.25 + exp(-limb * 1.4) * 0.07) * edge;
+    float s = clamp((d - uDiscFraction) / max(1.0 - uDiscFraction, 1e-3), 0.0, 1.0);
+    float edge = (1.0 - d) * (1.0 - d);
+    float halo = (0.42 / (1.0 + s * s * 900.0) + 0.16 / (1.0 + s * s * 70.0) + 0.035 * exp(-s * 2.6)) * edge;
 
-    // A starburst of fine rays of uneven strength, the way scattering in a
-    // real lens breaks up a bright point, rather than four clean vanes.
-    float ang = atan(vUv.y, vUv.x) + uAngle;
-    float rays = pow(0.5 + 0.5 * sin(ang * 23.0 + 1.3), 10.0) * 0.6
-      + pow(0.5 + 0.5 * sin(ang * 37.0 + 4.1), 14.0) * 0.5
-      + pow(0.5 + 0.5 * sin(ang * 11.0 + 2.2), 8.0) * 0.45;
-    rays *= exp(-limb * 2.8) * pow(1.0 - d, 1.3);
-    // A long, thin horizontal streak through the core: screen-horizontal
-    // whichever way the camera faces, since the quad is a view billboard.
-    float streak = exp(-pow(vUv.y / (0.004 + 0.01 * abs(vUv.x)), 2.0)) * pow(max(1.0 - abs(vUv.x), 0.0), 2.2);
-    // Wavelength-separated lens halo, strongest across the horizontal axis.
-    // It is an optical artifact, never part of a planet's atmosphere/material.
-    vec3 ghost = vec3(exp(-pow((d-.62)/.09,2.0)),
-                      exp(-pow((d-.68)/.085,2.0)),
-                      exp(-pow((d-.73)/.085,2.0)));
-    ghost *= 0.045 * (0.2 + 0.8 * pow(abs(cos(ang-uAngle)),4.0));
-    float core = exp(-pow(d / 0.055, 2.0)) * 4.0 * (1.0-uResolved);
+    // Fine rays only once there are pixels to draw them with.
+    float room = smoothstep(26.0, 90.0, uPixels);
+    float turn = atan(vUv.y, vUv.x) / 6.2831853 + 0.5;
+    float reach = 0.25 + 0.75 * ring(turn, 47.0, 3.0) * ring(turn, 13.0, 9.0) * 1.7;
+    float rays = pow(ring(turn, 173.0, 1.0), 4.0) * 0.7 + pow(ring(turn, 89.0, 5.0), 5.0) * 0.8;
+    rays *= exp(-s * 5.5 / reach) * edge * room;
 
-    // The halo is kept off a resolved disc so a close star keeps its surface;
-    // point-source rays fade away as the stellar surface becomes resolved.
-    float off = mix(1.0, smoothstep(uDiscFraction * 0.85, uDiscFraction * 1.15, d), uResolved);
-    vec3 tint = mix(uColour, vec3(1.0), 0.35 * exp(-d * 6.0));
-    float lens = (rays * 0.38 + streak * 1.05) * uSpikes * off;
-    gl_FragColor = vec4(uIntensity * (tint * (halo * off + lens) + vec3(core) + ghost * off * mix(1.0,.3,uResolved)), 1.0);
+    // Six thin spikes, narrowing as they go.
+    float spikes = 0.0;
+    for (int k = 0; k < 3; k++) {
+      float a = uAngle + float(k) * 1.0471976;
+      vec2 q = vec2(cos(a) * vUv.x + sin(a) * vUv.y, -sin(a) * vUv.x + cos(a) * vUv.y);
+      float len = k == 0 ? 1.0 : 0.72;
+      float width = 0.9 / uPixels + 0.0045 * (1.0 - abs(q.x));
+      spikes += exp(-pow(q.y / width, 2.0)) * pow(max(1.0 - abs(q.x) / len, 0.0), 2.6);
+    }
+    spikes *= smoothstep(14.0, 60.0, uPixels) * uLensSpikes;
+
+    float core = exp(-pow(d * uPixels / (3.0 + uPixels * 0.03), 2.0)) * 5.0 * (1.0 - uResolved);
+
+    // Kept off a resolved disc so a close star keeps its surface.
+    float off = mix(1.0, smoothstep(uDiscFraction * 0.9, uDiscFraction * 1.1, d), uResolved);
+    vec3 tint = mix(uColour, vec3(1.0), 0.6 * exp(-s * 9.0));
+    float lens = (rays * 0.55 + spikes * 0.5) * uSpikes * off;
+    gl_FragColor = vec4(uIntensity * (tint * (halo * 2.4 * off + lens) + vec3(core)), 1.0);
   }
 `;
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+const smooth = (v) => { const x = clamp(v, 0, 1); return x * x * (3 - 2 * x); };
 
 /**
  * How a light source too small to resolve is drawn.
@@ -342,9 +400,12 @@ export function pointGlare(brightness) {
  * this the floor held from anywhere: a bright point at the edge of the universe.
  */
 export function pointVisibility(luminositySol, distanceKm, limitMagnitude = 8.7) {
+  return clamp((limitMagnitude - apparentMagnitude(luminositySol, distanceKm)) / 3, 0, 1);
+}
+
+export function apparentMagnitude(luminositySol, distanceKm) {
   const pc = Math.max(distanceKm / 3.0856775814913673e13, 1e-9);
-  const m = 4.83 - 2.5 * Math.log10(Math.max(luminositySol, 1e-12)) + 5 * Math.log10(pc) - 5;
-  return clamp((limitMagnitude - m) / 3, 0, 1);
+  return 4.83 - 2.5 * Math.log10(Math.max(luminositySol, 1e-12)) + 5 * Math.log10(pc) - 5;
 }
 
 export class Star {
@@ -369,6 +430,7 @@ export class Star {
         uLimb: { value: new Vector2(...surface.limb) },
         uSeed: { value: surface.seed },
         uLumpy: { value: surface.lumpy ?? 0 },
+        uWhite: { value: surface.white ?? 0.5 },
       },
       vertexShader: SURFACE_VERTEX,
       fragmentShader: SURFACE_FRAGMENT,
@@ -391,6 +453,8 @@ export class Star {
         uDiscFraction: { value: 1 / 3 },
         uShell: { value: surface.shell ?? 0 },
         uSeed: { value: surface.seed },
+        uTime: { value: 0 },
+        uFlames: { value: surface.flames ?? 1 },
       },
       vertexShader: CORONA_VERTEX,
       fragmentShader: CORONA_FRAGMENT,
@@ -411,6 +475,8 @@ export class Star {
         uLensOffset: { value: radiusKm * 1.01 },
         uSpikes: { value: 1 },
         uResolved: { value: 0 },
+        uLensSpikes: starOptics.spikes,
+        uPixels: { value: 100 },
         uAngle: { value: 0.26 },
         uDiscFraction: { value: 0 },
       },
@@ -437,7 +503,7 @@ export class Star {
    * @param brightness this star's light where the camera is, at the exposure
    *   the rest of the frame is being drawn at. 1 is full sunlight at Earth.
    */
-  update({ cameraLocal, time, distanceKm, pixelsPerRadian = 0, brightness = 1, visibility = 1, flare = true, lensTransmission = 1 }) {
+  update({ cameraLocal, time, distanceKm, pixelsPerRadian = 0, brightness = 1, visibility = 1, flare = true, lensTransmission = 1, magnitude = null }) {
     this.material.uniforms.uCameraLocal.value.copy(cameraLocal);
     this.material.uniforms.uTime.value = time;
     // The corona is sized in world units, so it has to grow with distance to
@@ -466,36 +532,51 @@ export class Star {
     const scale = discScale + (glareScale - discScale) * point;
     this.coronaMaterial.uniforms.uScale.value = scale;
     this.coronaMaterial.uniforms.uDiscFraction.value = clamp(this.radius / scale, 0.004, 0.9);
+    this.coronaMaterial.uniforms.uTime.value = time;
     this.coronaMaterial.uniforms.uIntensity.value =
       (this.baseCorona + (glare.intensity - this.baseCorona) * point) * visibility;
     this.mesh.visible = visibility > 0.002;
     this.corona.visible = this.mesh.visible;
 
-    // Visible stellar meshes retain a faint optical response even when the
-    // exposure is set by a much brighter binary companion.
-    const light = Math.max(clamp(brightness, 0, 4), .025*visibility);
+    const light = clamp(brightness, 0, 4);
     // A sun a few dozen pixels across, the way a host star stands in its own
     // planet's sky, clips to white in any camera; drawn at surface brightness
     // it came out a grey disc. Close enough to fill the view it is a surface
     // again and keeps its detail.
     const discRadius = discPixels / 2;
-    const blowout = 1 + 1.2 * (1 - clamp((discRadius - 15) / 120, 0, 1)) * clamp(light, 0, 1);
+    const blowout = 1 + 1.2 * (1 - clamp((discRadius - 10) / 34, 0, 1)) * clamp(light, 0, 1);
     this.material.uniforms.uIntensity.value = this.baseIntensity * blowout;
     // Every star whose disc is drawn has its glare: the camera's response to
     // a bright source does not stop because the source is the one selected,
     // or because a lens in front of it has dimmed it.
-    this.flare.visible = flare && this.mesh.visible && pixelsPerRadian > 0;
+    this.flare.visible = flare && this.mesh.visible && pixelsPerRadian > 0 && starOptics.glare.value > 0.01;
+    /*
+     * How strong the glare is, 0 to about 1, from the light arriving: at the
+     * exposure of the frame, and as a plain magnitude, whichever is more. The
+     * second keeps the other suns of a system glaring beside the one the
+     * camera is set for. Both fall away with distance, so a star flown to from
+     * light-years off starts as the point it was and opens up on the way in.
+     */
+    const byLight = clamp((Math.log10(Math.max(brightness, 1e-12)) + 5.5) / 6.1, 0, 1) ** 2.2;
+    const byMagnitude = magnitude === null ? 0 : clamp((0.5 - magnitude) / 34, 0, 0.75) ** 1.25;
+    const wanted = Math.max(byLight, byMagnitude);
+    // Eased, so a camera setting itself for somewhere else does not flash.
+    const dt = clamp(time - (this.glareAt ?? time), 0, 0.1);
+    this.glareAt = time;
+    this.glare = this.glare === undefined ? Math.min(wanted, 0.02) : this.glare + (wanted - this.glare) * (1 - Math.exp(-dt * 3.2));
     if (this.flare.visible) {
       const discRadiusPx = discPixels / 2;
-      const flarePx = Math.max(110 + 400 * Math.log10(1 + Math.max(light, 0.05) * 4), discRadiusPx * 2.6);
+      const g = this.glare;
+      const flarePx = Math.max(12 + 480 * g, discRadiusPx * 2.6);
       const flareScale = (flarePx * distanceKm) / pixelsPerRadian;
       const f = this.flareMaterial.uniforms;
       f.uScale.value = flareScale;
+      f.uPixels.value = flarePx;
       f.uDiscFraction.value = clamp(this.radius / flareScale, 0, 0.9);
-      f.uSpikes.value = Math.max(1 - clamp((discRadiusPx - 4) / 30, 0, 1), 0.45);
+      f.uSpikes.value = Math.max(1 - clamp((discRadiusPx - 4) / 40, 0, 1), 0.3);
       f.uResolved.value = clamp((discRadiusPx - 14) / 30, 0, 1);
-      f.uIntensity.value = Math.min(1.4, 0.85 * Math.pow(Math.max(light, 0.05), 0.6))
-        * (1 - 0.45 * f.uResolved.value) * Math.max(visibility, 0.2) * Math.max(lensTransmission, 0.35);
+      f.uIntensity.value = (0.25 + 0.95 * Math.sqrt(g)) * smooth(g / 0.012)
+        * (1 - 0.62 * f.uResolved.value) * visibility * Math.max(lensTransmission, 0.35) * starOptics.glare.value;
     }
   }
 }

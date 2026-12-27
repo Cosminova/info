@@ -14,6 +14,7 @@
  * unreadable.
  */
 
+import { describeSun } from '../engine/compact.js';
 import { el, text, reconcile, css } from './dom.js';
 import { AU_KM, LY_KM, MPC_KM, PC_KM, formatDistance } from '../engine/units.js';
 import { BODY_BY_KEY } from '../engine/bodies-data.js';
@@ -247,6 +248,12 @@ export function describe(resolved, context = {}) {
     };
   }
 
+  if (resolved.kind === 'barycenter') {
+    add('What it is', 'The balance point of everything circling it. Nothing is here: each body goes round this empty spot, the lighter ones further out.', true);
+    if (resolved.spec?.reachKm) add('Bodies apart', formatDistance(resolved.spec.reachKm));
+    return { title: resolved.name, className: 'Barycenter', kind: 'body', rows };
+  }
+
   if (resolved.kind === 'black-hole') {
     const s = resolved.spec;
     const rs = s.massSol * 2.953;
@@ -268,7 +275,7 @@ export function describe(resolved, context = {}) {
       add('Redshift', `z = ${num(s.z, 3)}`);
       add('Light travel', `${num(lookbackGyr(s.z), 2)} billion years`);
     }
-    if (s.companion) add('Companion', `${s.companion.name}, ${num(s.companion.sepAu, s.companion.sepAu < 1 ? 2 : 1)} au out`, true);
+    if (s.companion) add('Companion', `${s.companion.name}, ${s.companion.sepAu ? `${num(s.companion.sepAu, s.companion.sepAu < 1 ? 2 : 1)} au` : formatDistance(s.companion.sepKm)} away`, true);
     else if (s.massSol > 1e5) add('Orbited by', '120 stars on eccentric orbits, like the S-stars of Sagittarius A*', true);
     if (s.generated) add('Data', GENERATED, true);
     return {
@@ -281,10 +288,11 @@ export function describe(resolved, context = {}) {
 
   if (resolved.kind === 'nebula' || resolved.kind === 'cluster' || resolved.kind === 'neutron-star') {
     const s = resolved.spec;
-    const className = resolved.dest?.detail ?? 'Deep-sky object';
+    const className = resolved.dest?.detail ?? (resolved.kind === 'neutron-star' ? 'Neutron star in a pair' : 'Deep-sky object');
     add('Class', className, true);
     if (s.alt) add('Also known as', s.alt, true);
-    add('Distance from Sun', `${num(s.distPc, 0)} pc \u00b7 ${num(s.distPc * 3.26156, 0)} ly`);
+    if (s.massSol) add('Mass', `${num(s.massSol, 2)} M\u2609`);
+    if (s.distPc) add('Distance from Sun', `${num(s.distPc, 0)} pc \u00b7 ${num(s.distPc * 3.26156, 0)} ly`);
     if (s.radiusPc) add('Radius', `${num(s.radiusPc * 3.26156, s.radiusPc < 1 ? 2 : 0)} ly`);
     if (s.stars) add('Stars drawn', num(s.stars));
     if (s.ageMyr) add('Age', s.ageMyr < 1000 ? `${num(s.ageMyr, s.ageMyr < 10 ? 1 : 0)} million years` : `${num(s.ageMyr / 1000, 1)} billion years`);
@@ -326,10 +334,10 @@ export function describe(resolved, context = {}) {
     add('Luminosity', profile?.luminositySol ? `${num(profile.luminositySol, profile.luminositySol < 10 ? 2 : 0)} L\u2609` : null);
     const c = system?.companionInfo;
     if (c) {
-      const what = c.whiteDwarf ? 'White dwarf' : `${num(c.teff)} K star, ${num(c.radiusSol, 2)} R\u2609`;
+      const what = describeSun(c);
       const where = c.separationAu < 1 ? `${num(c.separationAu, 3)} AU` : `${num(c.separationAu, 0)} AU`;
       add('Companion', `${what} \u00b7 ${where} \u00b7 ${c.close ? 'close pair' : 'wide pair'}`, true);
-      if (c.twin) add('Third star', `${c.twin.whiteDwarf ? 'White dwarf' : `${num(c.twin.teff)} K star, ${num(c.twin.radiusSol, 2)} R\u2609`} \u00b7 ${num(c.twin.separationAu, c.twin.separationAu < 1 ? 3 : 0)} AU from ${c.twin.about === 'B' ? 'the second star' : 'the inner pair'}`, true);
+      if (c.twin) add('Third star', `${describeSun(c.twin)} \u00b7 ${num(c.twin.separationAu, c.twin.separationAu < 1 ? 3 : 0)} AU from ${c.twin.about === 'B' ? 'the second star' : 'the inner pair'}`, true);
       const both = system.planets.filter((p) => p.orbits?.length > 1).length;
       if (both) add('Circling more than one star', `${both} of ${system.planets.length} planets`);
       add('Binary period', c.periodDays < 700 ? `${num(c.periodDays, 1)} d` : `${num(c.periodDays / 365.25, 0)} yr`);

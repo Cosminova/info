@@ -68,6 +68,13 @@ export const HOLE_PALETTES = {
  * stellar-mass hole, from the measured orbit.
  */
 export const BLACK_HOLES = [
+  // Pairs. The first two are measured: a blazar whose light swings every five
+  // years, and one struck twice in twelve by its lighter partner. The third is
+  // the pair whose merging was the first gravitational wave ever recorded, held
+  // as it was a moment before; its place on the sky is only roughly known.
+  { key: 'pks-2131', name: 'PKS 2131\u2212021 A', ra: 323.543, dec: -1.8881, distPc: 3.98e9, z: 1.285, massSol: 3e8, spin: 0.8, inclinationDeg: 62, jet: 1, jetPc: 60, palette: 'gold', activity: 'Quasar', diskOuterRs: 20, companion: { kind: 'black-hole', name: 'PKS 2131\u2212021 B', massSol: 2.4e8, sepAu: 2000, palette: 'cyan', jet: 0, brightness: 0.7 } },
+  { key: 'oj287', name: 'OJ 287 A', ra: 133.7036, dec: 20.1085, distPc: 1.23e9, z: 0.306, massSol: 1.8e10, spin: 0.38, inclinationDeg: 68, jet: 1, jetPc: 400, palette: 'thermal', activity: 'Quasar', companion: { kind: 'black-hole', name: 'OJ 287 B', massSol: 1.5e8, sepAu: 14000, palette: 'gold', jet: 0, brightness: 0.8 } },
+  { key: 'gw150914', name: 'GW150914 A', ra: 118, dec: -67, distPc: 3.9e8, z: 0.09, massSol: 36, spin: 0.3, inclinationDeg: 64, jet: 0, palette: 'sunset', activity: 'About to merge', brightness: 0.35, diskOuterRs: 11, companion: { kind: 'black-hole', name: 'GW150914 B', massSol: 29, sepKm: 6200, palette: 'cyan', jet: 0, brightness: 0.35, diskOuterRs: 11 } },
   { key: 'sgr-a', name: 'Sagittarius A*', ra: 266.41684, dec: -29.00781, distPc: 8178, massSol: 4.3e6, spin: 0.94, inclinationDeg: 74, jet: 0, palette: 'thermal', activity: 'Quiescent' },
   { key: 'cygnus-x1', name: 'Cygnus X-1', ra: 299.5903, dec: 35.20173, distPc: 2240, massSol: 21.2, spin: 0.97, inclinationDeg: 27, jet: 1, jetPc: 0.05, palette: 'cyan', activity: 'X-ray binary', companion: { name: 'HDE 226868', sepAu: 0.2, teff: 31000, lum: 3.5e5 } },
   { key: 'm87-star', name: 'M87*', host: 'NGC 4486', ra: 187.70593, dec: 12.39112, distPc: 16.8e6, massSol: 6.5e9, spin: 0.9, inclinationDeg: 17, jet: 1, jetPc: 1500, palette: 'gold', activity: 'Radio galaxy' },
@@ -80,7 +87,6 @@ export const BLACK_HOLES = [
   { key: 'ulas-j1342', name: 'ULAS J1342+0928', ra: 205.5338, dec: 9.4774, z: 7.54, massSol: 8e8, spin: 0.8, inclinationDeg: 50, jet: 0, palette: 'sunset', activity: 'Quasar' },
   { key: 'j0313', name: 'J0313\u22121806', ra: 48.4327, dec: -18.1031, z: 7.64, massSol: 1.6e9, spin: 0.8, inclinationDeg: 45, jet: 0, palette: 'magenta', activity: 'Quasar' },
   { key: '3c273', name: '3C 273', ra: 187.2779, dec: 2.0524, z: 0.158, massSol: 8.9e8, spin: 0.9, inclinationDeg: 20, jet: 1, jetPc: 40000, palette: 'violet', activity: 'Quasar', brightness: 1.2 },
-  { key: 'oj287', name: 'OJ 287', ra: 133.7036, dec: 20.1085, z: 0.306, massSol: 1.8e10, spin: 0.38, inclinationDeg: 8, jet: 1, jetPc: 5000, palette: 'magenta', activity: 'Blazar' },
   { key: 'phoenix-a', name: 'Phoenix A', host: 'Phoenix Cluster BCG', ra: 356.183, dec: -42.7203, z: 0.597, massSol: 1e11, spin: 0.8, inclinationDeg: 60, jet: 1, jetPc: 20000, palette: 'ember', activity: 'Active' },
   { key: 'holm15a', name: 'Holmberg 15A*', host: 'Holmberg 15A', ra: 10.46, dec: -9.3031, distPc: 2.34e8, massSol: 4e10, spin: 0.7, inclinationDeg: 55, jet: 0, palette: 'sunset', activity: 'Quiescent', brightness: 0.35 },
   { key: 'ic1101', name: 'IC 1101*', host: 'IC 1101', ra: 227.7004, dec: 5.7334, distPc: 3.36e8, massSol: 4e10, spin: 0.7, inclinationDeg: 65, jet: 0, palette: 'ember', activity: 'Quiescent', brightness: 0.3 },
@@ -637,9 +643,6 @@ function seeded(seed) {
 }
 
 /** Orbit axes in the disk's plane, which is the hole frame's xz. */
-function discBasis() {
-  return [[1, 0, 0], [0, 0, 1]];
-}
 
 /** Two perpendicular unit vectors in a random plane. */
 function randomBasis(rnd) {
@@ -830,11 +833,9 @@ export class BlackHole {
     const rnd = seeded(hashKey(spec.key ?? 'hole'));
     const orbits = [];
     const gm = spec.massSol * GM_SUN_KM3S2;
-    if (spec.companion) {
-      const c = spec.companion;
-      const a = c.sepAu * AU_KM;
-      orbits.push({ a, e: 0.02, M0: rnd() * 6.283, n: Math.sqrt(gm / a ** 3), basis: discBasis(), teff: c.teff, lum: c.lum });
-    } else if (spec.massSol > 1e5) {
+    // A companion is a body of its own; see HolePair in compact.js.
+    if (spec.companion) return null;
+    if (spec.massSol > 1e5) {
       for (let i = 0; i < ORBITING_STARS; i++) {
         // A few hundred to forty thousand horizon radii, log-uniform, and as
         // eccentric as the S-stars, with no orbit diving inside the disk.
@@ -868,8 +869,7 @@ export class BlackHole {
     geometry.setAttribute('position', position);
     geometry.setAttribute('color', new Float32BufferAttribute(colours, 3));
     geometry.setAttribute('lum', new Float32BufferAttribute(lum, 1));
-    // A lone companion is the brightest thing in its sky and keeps its glare.
-    const material = spec.companion ? starPointsMaterial() : starPointsMaterial({ maxFlux: 60, maxSize: 11 });
+    const material = starPointsMaterial({ maxFlux: 60, maxSize: 11 });
     const points = new Points(geometry, material);
     points.frustumCulled = false;
     points.renderOrder = 3;

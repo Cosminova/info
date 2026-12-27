@@ -1,3 +1,4 @@
+import { WAVES_GLSL, LAVA_GLSL } from './fluids-glsl.js';
 import { SURFACE_PATTERN_GLSL } from './surface-patterns.js';
 import { CLOUD_SHADOW_GLSL, createVolumeClouds } from './volume-clouds.js';
 import { GROUND_LIFE_GLSL, GROUND_PHOTO_GLSL, groundPhotoUniforms } from './ground-photos.js';
@@ -872,6 +873,10 @@ const VERTEX = /* glsl */ `
   // From the camera to the point iBase is measured from.
   uniform vec3 uBaseShift;
   uniform mat3 uViewRotation;
+  uniform float uWaveTime;
+  uniform vec3 uCameraRel;
+  uniform float uWaves;
+  ${WAVES_GLSL}
 
   ${SURFACE_UNIFORMS_GLSL}
   ${TERRAIN_GLSL}
@@ -951,6 +956,15 @@ const VERTEX = /* glsl */ `
     if (uTidal > 0.001) {
       float c = dot(dir, uTideDir);
       rel += dir * (uRadius * uTidal * (3.0 * c * c - 1.0));
+    }
+    // The sea heaves where the mesh is fine enough to carry it. Half the height
+    // the shading draws, so that a crest never reaches a walker's eyes.
+    float quadM = quadArc * uRadius * 1000.0;
+    float wetHere = uSeaLevelKm > 0.0 ? 1.0 - smoothstep(0.00002, 0.0004, height - uSeaLevelKm) : 0.0;
+    if (uWaves > 0.0 && wetHere > 0.0 && quadM < 24.0 && skirt < 0.5) {
+      vec3 m = (uCameraRel + rel) * 1000.0;
+      float lift = (seaWaves(vec2(dot(m, uSeaEast), dot(m, uSeaNorth)), uWaveTime, quadM * 1.5).x - 0.8) * 0.3;
+      rel += dir * lift * 0.001 * wetHere * uWaves * (1.0 - smoothstep(300.0, 900.0, length(rel) * 1000.0));
     }
     vRel = rel;
     gl_Position = projectionMatrix * vec4(uViewRotation * rel, 1.0);
@@ -1232,6 +1246,9 @@ uniform float uWaveTime;
   ${SURFACE_PATTERN_GLSL}
   // How deep in a crack of the photographed ground this point is.
   float gFissure = 0.0;
+  uniform float uWaves;
+  ${WAVES_GLSL}
+  ${LAVA_GLSL}
   vec3 proceduralAlbedo(vec3 dir, float pixelAngle) {
     if (uBanding > 0.001) return zonalAlbedo(dir, pixelAngle);
 
@@ -1497,7 +1514,8 @@ uniform float uWaveTime;
     float depthKm = uSeaLevelKm > 0.0 ? uSeaLevelKm - groundKm : -1.0;
     // Integrate the coastline over the screen pixel instead of thresholding
     // unresolved relief into a field of single-pixel islands.
-    float shoreWidth=max(max(uSeaLevelKm*.012,.02),fwidth(depthKm));
+    // Close to, the edge of the water is an edge.
+    float shoreWidth = max(mix(0.0006, max(uSeaLevelKm * 0.012, 0.02), smoothstep(0.002, 0.4, pixelAngle * uRadius)), fwidth(depthKm));
     float wet = uSeaLevelKm > 0.0
       ? smoothstep(-shoreWidth*.5, shoreWidth, depthKm)
       : 0.0;
@@ -1793,20 +1811,54 @@ uniform float uWaveTime;
       // drawn into the normal where a pixel is small enough to show them. Past
       // that they are below a pixel and only widen the glint into glitter.
       float footprintW = length(vRel) * 1000.0 / uPixelsPerRadian;
-      float waveVis = (1.0 - smoothstep(3.0, 80.0, footprintW)) * water;
+      float waveVis = (1.0 - smoothstep(8.0, 40.0, footprintW)) * water * uWaves;
       vec3 waveNormal = normal;
+      float crestFoam = 0.0;
       if (waveVis > 0.001) {
-        vec3 m = uDetailFrac + (uCameraRel + vRel) * 1000.0;
-        vec3 swell = m / 42.0 + vec3(uWaveTime * 0.09, 0.0, uWaveTime * 0.06);
-        vec3 chop = m / 6.5 + vec3(-uWaveTime * 0.31, uWaveTime * 0.17, uWaveTime * 0.26);
-        vec3 g = fbmd(swell, 3, 2.0, 0.5).yzw * 0.3 + fbmd(chop, 2, 2.1, 0.5).yzw * 0.16;
-        g -= dir * dot(g, dir);
-        waveNormal = normalize(normal - g * waveVis);
-        // Faces tipped towards the sun catch more of it, and the troughs read
-        // darker: the shading that makes the surface look like it moves.
-        colour *= 1.0 + clamp(dot(waveNormal - normal, uSunDir) * 1.4, -0.35, 0.35) * waveVis;
-      }
-      if (uNaturalSurface > 0.5 && uAtmosphereDensity > 0.0) {
+        vec3 m = (uCameraRel + vRel) * 1000.0;
+        vec2 at = vec2(dot(m, uSeaEast), dot(m, uSeaNorth));
+        // Gusts: patches a few hundred metres across where the sea is rougher.
+        float gust = fbmd(vec3(at / 340.0, uWaveTime * 0.02), 3, 2.1, 0.5).x;
+        float footprintLong = footprintW * sqrt(footprintScale);
+        vec3 sea = seaWaves(at, uWaveTime, max(footprintLong * 1.2, 0.05));
+        // Under the last wave, ripples: noise, since no one of them can be picked out.
+        float ripples = 1.0 - smoothstep(0.05, 0.3, footprintLong);
+        if (ripples > 0.0) {
+          sea.yz += fbmd(vec3(at * 3.1 + vec2(uWaveTime * 0.9, -uWaveTime * 0.5), uWaveTime * 0.7), 3, 2.13, 0.6).yz * 0.13 * ripples;
+        }
+        float rough = 0.62 + gust * 0.55;
+        vec3 g = (uSeaEast * sea.y + uSeaNorth * sea.z) * rough;
+        waveNormal = normalize(dir - (g - dir * dot(g, dir)) * waveVis);
+        float day = dayside * open;
+        vec3 sunIn = uSunColour * uSunIntensity;
+        float facing = clamp(dot(waveNormal, view), 0.0, 1.0);
+        float mirror = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
+        // The sky it mirrors is deep overhead and pale low down.
+        vec3 bounceDir = reflect(-view, waveNormal);
+        float high = clamp(dot(bounceDir, dir), 0.0, 1.0);
+        vec3 zenith = uAtmosphereTint * 0.5;
+        vec3 skyHere = mix(mix(uAtmosphereTint, vec3(0.9), 0.6), zenith, pow(high, 0.45))
+          * sunIn * 0.42 * day * step(0.0001, uAtmosphereDensity);
+        // Light through the thin top of a wave comes out green.
+        float thin = smoothstep(0.9, 3.4, sea.x) * (0.35 + 0.65 * pow(clamp(dot(view, -uSunDir) * 0.5 + 0.5, 0.0, 1.0), 2.0));
+        vec3 body = colour * (0.8 + 0.35 * clamp(dot(waveNormal, uSunDir) - dot(dir, uSunDir), -0.6, 0.8))
+          + uSeaShallow * sunIn * thin * 0.16 * day;
+        colour = mix(colour, mix(body, skyHere, clamp(mirror, 0.0, 0.92)), waveVis);
+        // White water where the crests are steepest and the wind is up.
+        float broken = fbmd(vec3(at / 1.7 - uWaveTime * 0.2, uWaveTime * 0.15), 5, 2.4, 0.68).x;
+        crestFoam = smoothstep(2.75, 3.7, sea.x + gust * 1.2 + broken * 0.7) * smoothstep(0.05, 0.4, broken) * 0.8;
+        if (uSeaLevelKm > 0.0) {
+          // Breakers: lines of foam running up the shallows and spreading thin.
+          float deepM = max(depthKm * 1000.0, 0.0);
+          float wander = fbmd(vec3(at / 26.0, 3.0), 2, 2.1, 0.5).x;
+          float run = sin(deepM * 1.9 + uWaveTime * 0.75 + wander * 5.0);
+          float shoal = 1.0 - smoothstep(0.4, 5.0, deepM);
+          crestFoam = max(crestFoam, shoal * smoothstep(0.35, 0.95, run + broken * 0.6));
+          crestFoam = max(crestFoam, (1.0 - smoothstep(0.02, 0.5, deepM)) * smoothstep(-0.3, 0.3, broken + 0.2));
+        }
+        crestFoam *= waveVis * (1.0 - smoothstep(1.0, 8.0, footprintW));
+        colour = mix(colour, vec3(0.86, 0.9, 0.92) * sunIn * (0.16 + 0.34 * lit) * max(day, 0.0), clamp(crestFoam, 0.0, 0.9));
+      } else if (uNaturalSurface > 0.5 && uAtmosphereDensity > 0.0) {
         // Seen at a slant water is a mirror, and what it mirrors is the sky.
         float facing = max(dot(waveNormal, view), 0.0);
         float mirror = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
@@ -1816,7 +1868,7 @@ uniform float uWaveTime;
       vec3 halfway = normalize(uSunDir + view);
       float sharp = mix(90.0, 260.0, clamp(waveVis * 1.5, 0.0, 1.0));
       float spec = pow(max(dot(waveNormal, halfway), 0.0), sharp) * mix(0.55, 1.0, sharp / 260.0);
-      colour += uSunColour * spec * water * uSpecular * step(0.001, lit);
+      colour += uSunColour * spec * water * uSpecular * step(0.001, lit) * (1.0 + 1.4 * waveVis) * (1.0 - clamp(crestFoam, 0.0, 1.0));
     }
 
     if (uTestWorld > 0.5) {
@@ -1936,7 +1988,9 @@ uniform float uWaveTime;
       // never turns a sea of it under the star.
       vec3 hp = dir * uPaletteFreq * 5.0 + uSurfaceSeed;
       int fineness = int(clamp(log2(0.35 / max(pixelAngle * uPaletteFreq * 5.0, 1e-8)), 2.0, 6.0));
-      float crust = fbmd(hp, fineness, 2.2, 0.55).x;
+      // The whole field stirs: slow enough that a pool stays where it was.
+      vec3 stir = fbmd(dir * uPaletteFreq * 2.0 + vec3(0.0, uWaveTime * 0.02, uSurfaceSeed), 2, 2.1, 0.5).yzw;
+      float crust = fbmd(hp + stir * 0.05, fineness, 2.2, 0.55).x;
       float hot = gSeam * clamp(0.75 + crust * 0.9, 0.0, 1.0);
       if (uMolten.z > 0.5) {
         // Rafts of dark crust, breaking up and thinning out toward the point
@@ -1947,12 +2001,22 @@ uniform float uWaveTime;
         hot = max(hot * smoothstep(-0.3, 0.4, dot(dir, uSunDir)), max(open * (0.35 + 0.65 * under), leads * 0.8));
       }
       hot = clamp(hot, 0.0, 1.0);
-      // Up close the melt has skinned over, and shows only down the cracks.
-      hot *= mix(1.0, 0.05 + 1.1 * gFissure, photo);
-      vec3 lava = mix(vec3(0.75, 0.035, 0.004), vec3(1.0, 0.26, 0.03), hot * hot);
-      // It lights itself, so the crust between is dark against it.
-      colour *= 1.0 - 0.75 * hot * min(uMolten.x * 1.5, 1.0);
-      colour += lava * hot * uMolten.x * uSunIntensity * (1.0 - wet) * 1.5;
+      float melt = smoothstep(0.16, 0.5, hot) * (1.0 - wet);
+      // Round the edge of a flow the ground has skinned over and shows its heat
+      // only down the cracks.
+      float cracked = hot * mix(1.0, 0.05 + 1.1 * gFissure, photo) * (1.0 - melt) * (1.0 - wet);
+      float power = uMolten.x * uSunIntensity;
+      colour *= 1.0 - 0.75 * cracked * min(uMolten.x * 1.5, 1.0);
+      colour += lavaColour(cracked) * cracked * power * 1.4;
+      if (melt > 0.002) {
+        float ropes;
+        float bare = lavaSurface(dir, uDetailFrac + (uCameraRel + vRel) * 1000.0, footprintM, uWaveTime, ropes);
+        bare = clamp(bare * (0.5 + 0.55 * hot) * (0.8 + 0.8 * ropes), 0.0, 1.0);
+        // Cooled crust: near black, with a sheen where it has wrinkled.
+        vec3 skin = vec3(0.028, 0.024, 0.024) * (0.7 + 0.9 * ropes) * (sunlight * lit + 0.12) * uSunIntensity;
+        vec3 flowing = skin + lavaColour(bare) * (0.03 + bare * bare * 1.35) * max(power, uSunIntensity * 0.45) * 1.5;
+        colour = mix(colour, flowing, melt * min(uMolten.x * 2.2, 1.0));
+      }
     }
 
     if (uAtmosphereDensity > 0.0 && uOvercast > 0.0) {
@@ -2709,6 +2773,9 @@ export class Planet {
         uOvercast: { value: spec.atmosphere?.overcast ?? 0 },
         uOvercastSeen: { value: 1 },
         uWaveTime: { value: 0 },
+        uWaves: { value: 1 },
+        uSeaEast: { value: new Vector3(1, 0, 0) },
+        uSeaNorth: { value: new Vector3(0, 1, 0) },
         uCloudFreq: { value: spec.cloudFreq ?? 3.1 },
         uCloudHeight: { value: spec.cloudHeight ?? 0.0022 },
         uCloudSeed: { value: spec.cloudSeed ?? seedFromKey(`${spec.key}-cloud`) },
@@ -2812,6 +2879,13 @@ export class Planet {
           detailCell[i] = cell + 16777216;
           detailFrac.setComponent(i, metres - cell);
         }
+        // The plane the waves are counted on.
+        const up = eye.clone().normalize();
+        const { uSeaEast, uSeaNorth } = this.material.uniforms;
+        uSeaEast.value.set(-up.z, 0, up.x);
+        if (uSeaEast.value.lengthSq() < 1e-6) uSeaEast.value.set(1, 0, 0);
+        uSeaEast.value.normalize();
+        uSeaNorth.value.crossVectors(uSeaEast.value, up);
         this._placeGroundMap(anchor);
       }
       cameraRel.subVectors(eye, anchor);

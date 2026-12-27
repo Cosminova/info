@@ -31,6 +31,9 @@ function axisTiltQuaternion(tiltDeg, nodeDeg = 0) {
   return q.copy(node).multiply(tilt);
 }
 
+/** Charon's part of the mass of Pluto and Charon together. */
+export const CHARON_SHARE = 0.1085;
+
 export class Universe {
   constructor() {
     this.states = new Map();
@@ -115,6 +118,9 @@ export class Universe {
       orbitOffset(this._tmp, orbit, angle);
       // Orbit follows the parent's equator, so inherit the parent's tilt.
       this._tmp.applyQuaternion(parent.tilt);
+      // Charon is an eighth of Pluto's mass, so the point they both circle is
+      // in the open between them, and Pluto has to be moved off it.
+      if (spec.key === 'charon') parent.position.addScaledVector(this._tmp, -CHARON_SHARE);
       state.position.copy(parent.position).add(this._tmp);
     }
 
