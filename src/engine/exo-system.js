@@ -67,8 +67,8 @@ function detailsOf(described) {
  * Earth, or a Venusian ocean of gas that hides the ground.
  */
 function airDensity(pressureBar) {
-  if (!pressureBar) return 1.5;
-  return clamp(1.3 + Math.log10(pressureBar) * 0.75, 0.35, 3.2);
+  if (!pressureBar) return 1;
+  return clamp(0.95 + Math.log10(pressureBar) * 0.75, 0.35, 3.2);
 }
 
 export function specFromPlanet(entry, described, hostKey) {
@@ -89,6 +89,13 @@ export function specFromPlanet(entry, described, hostKey) {
     ? (0.30 + 0.52 * oceanFraction) * MACRO_RELIEF * described.radiusKm
     : 0;
   const stops = described.palette;
+  // Gullies are cut a few to each range, whatever size the ranges are.
+  const erosionFreq = gaseous ? 400 : Math.round(described.radiusKm / 32 * appearance.rangeScale);
+  const gullies = character.gullies && (() => {
+    const [perRange, depth, , sediment] = character.gullies;
+    const spacingKm = described.radiusKm / (erosionFreq * perRange);
+    return [erosionFreq * perRange, depth, clamp(Math.log2(spacingKm / 0.025), 0, 8), sediment];
+  })();
   return {
     key: exoKey(entry.name),
     name: entry.name,
@@ -110,11 +117,14 @@ export function specFromPlanet(entry, described, hostKey) {
     landscapeKind: character.kind,
     exoMountains: gliese12b ? [0,1,0] : character.mountains,
     exoWeather: character.weather,
+    gullies: gliese12b ? undefined : gullies,
+    dunes: gliese12b ? undefined : character.dunes,
+    rivers: gliese12b ? undefined : character.rivers,
     macroRelief: gaseous ? 0 : 0.0012 * appearance.relief,
     // Worn, sharp-crested mountain ranges on top, peaks a few kilometres high
-    // with features about ten kilometres across.
-    erosion: gaseous ? 0 : .2 * clamp(described.radiusKm * 0.0003, 0.8, 3),
-    erosionFreq: gaseous ? 400 : Math.round(described.radiusKm / 10 * appearance.rangeScale),
+    // and ranges tens of kilometres apart, so there are valleys between them.
+    erosion: gaseous ? 0 : 1.7 * (character.ruggedness ?? .2) * clamp(described.radiusKm * 0.0003, 0.8, 3),
+    erosionFreq,
     rockDensity: gaseous ? 0 : gliese12b ? 0.85 : 0.5,
     groundRelief: gaseous ? 0 : 1,
     testWorld: gliese12b,
@@ -129,7 +139,9 @@ export function specFromPlanet(entry, described, hostKey) {
     // How large the surface provinces are: a world of a few continents or one
     // of many islands.
     paletteFreq: gaseous ? 1.1 + appearance.bandScale * 1.3 : described.provinceScale * appearance.continentScale,
-    photometry: gaseous ? 0.1 : gliese12b ? 0.25 : 0.75,
+    // Bare dust throws light straight back and looks flat; weathered ground under
+    // air shades like plaster, which is what gives its hills their form.
+    photometry: gaseous ? 0.1 : gliese12b ? 0.25 : airless ? 0.45 : 0.12,
     albedoBoost: 1.05,
     iceLatitude: gaseous || gliese12b ? 0 : character.iceLatitude ?? (described.temperatureK<255 ? Math.max(.75,described.icecapLatitude) : 0),
     // Warm grey basalt, weathered ochre and pale mineral dust; no violet tint.
@@ -157,7 +169,7 @@ export function specFromPlanet(entry, described, hostKey) {
     cloudFreq: gliese12b ? appearance.cloudScale : character.cloudScale ?? appearance.cloudScale,
     maxPatches: gaseous ? 1200 : 1800,
     maxLevel: gaseous ? 13 : 19,
-    pixelsPerQuad: 6,
+    pixelsPerQuad: 10,
     atmosphere: gliese12b ? { height: 0.018, density: 1.0, tint: [0.35,0.55,1], skyBrightness: 2.0 } : gaseous
       ? { height: 0.012, density: .65, tint: palette[0] }
       : airless
@@ -195,7 +207,7 @@ export function specFromMoon(entry, described, parentKey) {
     craterOctaves:spec.landscapeKind==='cratered'?4:2,
     // Some moons are captured or shattered rubble rather than round worlds.
     irregular:radiusKm<1500&&hashAngle(`${entry.name}:shape`)<Math.PI*.5?.12+hashAngle(`${entry.name}:lumps`)/36:undefined,
-    maxPatches:1000,maxLevel:18,patchResolution:16,pixelsPerQuad:7};
+    maxPatches:1000,maxLevel:18,patchResolution:16,pixelsPerQuad:11};
 }
 
 function hostPosition(system) {
@@ -407,6 +419,7 @@ export class ExoSystem {
     this.companion?.twin?.star.group.removeFromParent();
     for (const item of this.planets) {
       item.planet.skyRadianceCache?.dispose();
+      item.planet.patchHeights?.dispose();
       item.planet.surfaceScatter?.dispose();
       item.planet.cloudVolume?.geometry.dispose();
       item.planet.cloudVolume?.material.dispose();

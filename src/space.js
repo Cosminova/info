@@ -1785,6 +1785,16 @@ const composerTarget = new WebGLRenderTarget(1, 1, {
   samples: platform.antialias ? 4 : 0,
 });
 const composer = new EffectComposer(renderer, composerTarget);
+// Only the scene has edges to smooth. The passes after it draw one flat quad
+// each, and giving their target samples too meant resolving four per pixel
+// again and again for a picture that could not change.
+composer.renderTarget1.samples = 0;
+/** The scene always lands in the sampled target, whichever one the last frame ended on. */
+function renderFrame() {
+  composer.writeBuffer = composer.renderTarget1;
+  composer.readBuffer = composer.renderTarget2;
+  composer.render();
+}
 const skyPass = new RenderPass(skyScene, skyCamera);
 const mainPass = new RenderPass(scene, camera);
 mainPass.clear = false;
@@ -1869,6 +1879,9 @@ function resize() {
   const width = window.innerWidth;
   const height = window.innerHeight;
   const ratio = basePixelRatio() * quality.renderScale;
+  // A Retina picture is already finer than the eye wants its edges, so two
+  // samples do there what four do on a plain monitor, for half the shading.
+  if (composer.renderTarget2.samples > 0) composer.renderTarget2.samples = ratio >= 1.25 ? 2 : 4;
   renderer.setPixelRatio(ratio);
   renderer.setSize(width, height, false);
   composer.setPixelRatio(ratio);
@@ -2128,6 +2141,42 @@ function surfaceOf(key) {
   return null;
 }
 
+/**
+ * The same question asked without waiting: the answer lands a frame or two
+ * later, and until then the last one stands. A blocking read held the CPU for
+ * as long as the GPU took to finish the frame, several times a second. Only the
+ * first look at a body has to block, since there is nothing to stand on yet.
+ *
+ * Returns false when the body cannot be asked this way.
+ */
+function queueGroundProbe(surface, key, local, altitude, settle, now) {
+  if (!renderer.readRenderTargetPixelsAsync) return false;
+  const { planet, radius } = surface;
+  const probes = (planet._floorProbes ??= { exact: {}, smooth: {} });
+  if (probes.exact._asyncProbe || probes.smooth._asyncProbe) return true;
+  const pixels = planet.material.uniforms.uPixelsPerRadian?.value ?? 1000;
+  const dir = local.clone();
+  const reads = [planet.groundHeightsKmAsync(renderer, [dir], { owner: probes.exact })];
+  if (altitude < 3) {
+    // The smoothed relief a coarse patch would draw: see groundUnder.
+    const angle = Math.max((Math.max(altitude, 0.05) / radius / pixels) * 16, 0.02 / radius);
+    if (probes.smooth._probeMaterial) probes.smooth._probeMaterial.uniforms.uProbePixelAngle.value = angle;
+    reads.push(planet.groundHeightsKmAsync(renderer, [dir], { owner: probes.smooth, pixelAngle: angle }));
+  }
+  cameraGround.at = now;
+  cameraGround.dir.copy(dir);
+  Promise.all(reads).then((answers) => {
+    // The camera may have moved on to another body while this was in flight.
+    if (cameraGround.key !== key) return;
+    const heights = answers.map((a) => a?.[0]).filter((h) => Number.isFinite(h) && Math.abs(h) < radius * 0.25);
+    if (heights.length) settle(Math.max(...heights));
+  }).catch(() => {
+    // A lost read leaves the last height standing; ask again next frame.
+    cameraGround.at = 0;
+  });
+  return true;
+}
+
 /** Height of the drawn ground under `point`, in km above the body's sphere, or null. */
 function groundUnder(key, point, now) {
   const surface = surfaceOf(key);
@@ -2167,6 +2216,9 @@ function groundUnder(key, point, now) {
     };
     // Probe only near a surface, caching stationary answers. A cached height
     // from another direction cannot safely constrain this frame's position.
+    if (cameraGround.key === key && queueGroundProbe(surface, key, local, altitude, settle, now)) {
+      return { up, distance, radius: figureRadius, groundKm: cameraGround.km * radialScale };
+    }
     let km = surface.planet.groundHeightsKm(renderer, groundProbeDirs)[0];
     // The mesh under the camera may still be a coarse patch the quadtree has
     // not split yet, and a coarse patch bridges valleys above the true ground.
@@ -3966,7 +4018,7 @@ function frame(now) {
       else if (item.planet.surfaceScatter) item.planet.surfaceScatter.group.visible=false;
     }
   }
-  composer.render();
+  renderFrame();
   renderedFrames++;
   const frameGL = renderer.getContext();
   gpuFrameFences.push(frameGL.fenceSync(frameGL.SYNC_GPU_COMMANDS_COMPLETE, 0));
@@ -4482,11 +4534,10 @@ window.cosminova = {
   /** For checks that compare renders of the same surface tessellated differently. */
   setAntialias(enabled) {
     const samples = enabled && platform.antialias ? 4 : 0;
-    for (const target of [composer.renderTarget1, composer.renderTarget2]) {
-      if (target.samples === samples) continue;
-      target.samples = samples;
-      target.dispose();
-    }
+    const target = composer.renderTarget2;
+    if (target.samples === samples) return;
+    target.samples = samples;
+    target.dispose();
   },
   /** Screenshot scripts hide the interface rather than crop around it. */
   setUiVisible(visible) {
@@ -4531,12 +4582,12 @@ window.cosminova = {
    * name never existed on the material all look the same on screen.
    */
   probeUniform(key, name) {
-    const uniform = planets.get(key)?.material.uniforms[name];
+    const uniform = surfaceOf(key)?.planet?.material.uniforms[name];
     if (!uniform) return null;
     return uniform.value;
   },
   setUniform(key, name, value) {
-    const uniform = planets.get(key)?.material.uniforms[name];
+    const uniform = surfaceOf(key)?.planet?.material.uniforms[name];
     if (!uniform) return false;
     // Vector and colour uniforms are written in place by the frame loop, which
     // holds no reference to this override and cannot know to leave it alone. An
@@ -4553,6 +4604,18 @@ window.cosminova = {
     });
     applyUniformOverride(uniform, snapshot);
     return true;
+  },
+  /** GPU milliseconds one frame costs, free of the display's own ticks. */
+  renderCost(frames = 8) {
+    const gl = renderer.getContext();
+    const pixel = new Uint8Array(4);
+    const flush = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    renderFrame();
+    flush();
+    const begun = performance.now();
+    for (let i = 0; i < frames; i++) renderFrame();
+    flush();
+    return (performance.now() - begun) / frames;
   },
   setPass(name, enabled) {
     const pass = { sky: skyPass, bloom: bloomPass, dither: dither.pass }[name];

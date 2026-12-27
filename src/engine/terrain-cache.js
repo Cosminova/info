@@ -166,6 +166,7 @@ export const CACHE_GLSL = /* glsl */ `
     // Each step reads a level with a texel about a thirtieth of the distance
     // gone. Coarser than that, at a low sun the terminator follows the bilinear
     // facets of the heights and the shadows come out in texel-sized squares.
+    float grow = uTestWorld > 0.5 ? 1.25 : 1.32;
     for (int k = 0; k < 30; k++) {
       vec2 q = g + sun2 * dist;
       int l = max(level, int(floor(log2(max(dist / (32.0 * uCacheT0), 1.0)))));
@@ -179,6 +180,8 @@ export const CACHE_GLSL = /* glsl */ `
         bias = cacheTexel(l) * uRadius * 0.35;
       }
       float run = dist * uRadius;
+      // Past here the light passes over anything that could stand in its way.
+      if (tanEl * run + run * run / (2.0 * uRadius) > 10.0) break;
       // Less the fall of the ground away from this point's horizon plane.
       // Past the first few steps the penumbra below is wider than half a texel
       // of slope, so the nearest texel does as well as four filtered ones.
@@ -190,9 +193,32 @@ export const CACHE_GLSL = /* glsl */ `
       float spread = sunSpread + (uTestWorld > 0.5 ? 1.5 : 0.5) * cacheTexel(l) / dist;
       clearance = min(clearance, (tanEl - rise / run) / spread);
       if (clearance < -1.0) break;
-      dist *= 1.25;
+      dist *= grow;
     }
     return 1.0 - smoothstep(-1.0, 1.0, clearance);
+  }
+
+  /**
+   * How far a point stands above the ground around it, as a slope: negative in
+   * a gully or at the foot of a wall, positive on a crest. Two scales, each the
+   * mean of four neighbours against the point's own height at the same level.
+   */
+  float cacheStanding(vec2 g, int level) {
+    float standing = 0.0;
+    float weight = 0.0;
+    for (int k = 2; k <= 4; k += 2) {
+      int l = level + k;
+      if (!cacheUsable(l) || cacheReach(g, l) > 0.9) break;
+      float t = cacheTexel(l);
+      vec2 s = g / t;
+      float around = texelFetch(uCacheHeight, cacheCell(floor(s + vec2(2.5, 0.8)), l), 0).r
+        + texelFetch(uCacheHeight, cacheCell(floor(s + vec2(-2.5, -0.8)), l), 0).r
+        + texelFetch(uCacheHeight, cacheCell(floor(s + vec2(-0.8, 2.5)), l), 0).r
+        + texelFetch(uCacheHeight, cacheCell(floor(s + vec2(0.8, -2.5)), l), 0).r;
+      standing += (cacheHeight(g, l) - around * 0.25) / (2.6 * t * uRadius);
+      weight += 1.0;
+    }
+    return weight > 0.0 ? standing / weight : 0.0;
   }
 `;
 
@@ -292,12 +318,20 @@ export class TerrainCache {
    *   own are added to it, and the bake reads the same objects
    * @param {string} options.chunks GLSL that defines proceduralTerrain and demHeight
    * @param {number} options.radiusKm
+   * @param {number} [options.finestKm] texel of the finest level
+   * @param {number} [options.ceilingKm] altitude above which nothing is cached
+   * @param {number} [options.anchorAngle] how far the eye goes before re-centring
    */
-  constructor({ uniforms, chunks, radiusKm }) {
+  constructor({
+    uniforms, chunks, radiusKm,
+    finestKm = FINEST_KM, ceilingKm = ACTIVE_ALTITUDE_KM, anchorAngle = MAX_ANCHOR_ANGLE,
+  }) {
     this.radius = radiusKm;
+    this.ceiling = ceilingKm;
+    this.anchorAngle = anchorAngle;
     this.surface = uniforms;
     this.chunks = chunks;
-    this.t0 = FINEST_KM / radiusKm;
+    this.t0 = finestKm / radiusKm;
     this.valid = new Array(CACHE_LEVELS).fill(false);
     this.low = Array.from({ length: CACHE_LEVELS }, () => new Vector2());
     this.anchored = false;
@@ -331,6 +365,8 @@ export class TerrainCache {
     // This preset has no DEM or crater marks. Cache its unflooded height and
     // slope; the surface shader still computes animated water after lookup.
     if (spec.testWorld) return true;
+    // Invented land is all procedural, and its sea is likewise added after.
+    if (spec.naturalSurface) return !((uniforms.uBanding?.value ?? 0) > 0.001) && !(uniforms.uFractureDepth?.value > 0.001);
     return ((spec.craterOctaves ?? 0) > 0 || (spec.erosion ?? 0) > 0) &&
       !(uniforms.uSeaLevelKm.value > 0) &&
       !(uniforms.uHasOcean?.value > 0.5) &&
@@ -427,7 +463,7 @@ export class TerrainCache {
       s.uDemStrength.value, s.uHasDem.value, s.uSurfaceSeed.value, s.uMacroRelief.value,
       s.uBasinDepth.value, s.uCraterFreq.value, s.uDemMap.value?.uuid ?? '',
       s.uErosion.value, s.uErosionFreq.value, s.uHighlandSplit.value, s.uHighlandMap.value?.uuid ?? '',
-      dem[0], dem[1], dem[2], dem[3],
+      dem[0], dem[1], dem[2], dem[3], s.uRiver.value.x > 0 ? s.uSeaLevelKm.value : 0,
     ].join('|');
   }
 
@@ -443,7 +479,7 @@ export class TerrainCache {
     const u = this.uniforms;
     const scale = this.surface.uAxisScale.value;
     const p = this._eye.copy(eye).divide(scale);
-    if (p.length() - this.radius > ACTIVE_ALTITUDE_KM || !this._ensure(renderer)) {
+    if (p.length() - this.radius > this.ceiling || !this._ensure(renderer)) {
       u.uCacheOn.value = 0;
       return;
     }
@@ -454,7 +490,7 @@ export class TerrainCache {
       this.invalidate();
     }
     const dir = this._dir.copy(p).normalize();
-    if (!this.anchored || dir.angleTo(u.uCacheA.value) > MAX_ANCHOR_ANGLE) this._anchor(dir);
+    if (!this.anchored || dir.angleTo(u.uCacheA.value) > this.anchorAngle) this._anchor(dir);
 
     const e = u.uCacheE.value;
     const n = u.uCacheN.value;
@@ -475,6 +511,11 @@ export class TerrainCache {
     const gx = pe / pa;
     const gy = pn / pa;
 
+    // Levels far finer than a pixel from up here would be built for nothing, and
+    // ones wider than the body have no flat map to be drawn on.
+    const pixel = Math.max(p.length() - this.radius, 1e-5) / this.radius / this.surface.uPixelsPerRadian.value;
+    const finest = Math.floor(Math.log2(Math.max(pixel / this.t0, 1))) - 1;
+
     const rects = [];
     let budget = FRAME_BUDGET;
     for (let level = 0; level < CACHE_LEVELS; level++) {
@@ -484,6 +525,12 @@ export class TerrainCache {
       const old = this.low[level];
       const y0 = level * CACHE_RES;
 
+      if (level < finest || t * CACHE_RES * 0.5 > 1) {
+        this.valid[level] = false;
+        old.set(lowX, lowY);
+        u.uCacheValid.value[level] = 0;
+        continue;
+      }
       if (this.valid[level]) {
         const dx = lowX - old.x;
         const dy = lowY - old.y;

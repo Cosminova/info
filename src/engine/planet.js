@@ -1,4 +1,4 @@
-import { createVolumeClouds } from './volume-clouds.js';
+import { CLOUD_SHADOW_GLSL, createVolumeClouds } from './volume-clouds.js';
 import { biomeMaterialUniforms, BIOME_MATERIAL_GLSL } from './biome-materials.js';
 import { SurfaceScatter } from './surface-scatter.js';
 import { SkyRadianceCache, SKY_WEATHER_GLSL } from './sky-radiance-cache.js';
@@ -38,6 +38,7 @@ import {
   Vector4,
   WebGLRenderTarget,
   ZeroFactor,
+  Vector2,
 } from 'three';
 import { CubeSphere } from './cubesphere.js';
 import { hydrostaticAxes, isLocked, rotationalAxes } from './figures.js';
@@ -46,6 +47,7 @@ import { SHADOW_GLSL } from './shadow-glsl.js';
 import { GROUND_DETAIL_GLSL, groundTextureUniforms } from './ground-detail-glsl.js';
 import { CRATER_DETAIL_MARGIN, CRATER_LACUNARITY, TERRAIN_GLSL } from './terrain-glsl.js';
 import { CACHE_GLSL, TerrainCache } from './terrain-cache.js';
+import { PatchHeights } from './patch-heights.js';
 import { platform } from './platform.js';
 
 /** Patch budget for a body that does not ask for its own. */
@@ -311,6 +313,9 @@ const RELIEF_GLSL = /* glsl */ `
   uniform float uVolcanoDensity;
   uniform float uDebugGeology;
   uniform vec3 uExoMountains;
+  uniform vec4 uGully;             // per radius, depth over spacing, octaves, sediment brightness
+  uniform vec3 uDunes;             // per radius, height km, sand seas per radius
+  uniform vec2 uRiver;             // per radius, half width km
   float gExoHeightDelta=0.0;
   uniform float uErosion;          // km
   uniform float uErosionFreq;      // per radius
@@ -420,12 +425,19 @@ const RELIEF_GLSL = /* glsl */ `
           // No photograph to say where the high ground is: ranges run in belts
           // a few hundred kilometres wide, with plains between them.
           float belt = fbmd(d * 5.0 + vec3(mod(uSurfaceSeed * 0.171, 37.0), 3.1, 5.3), 3, 2.0, 0.5).x;
-          highland = mix(0.15, 1.0, smoothstep(-0.1, 0.25, belt));
+          highland = mix(0.3, 1.0, smoothstep(-0.15, 0.25, belt));
         }
         vec3 q = d * uErosionFreq + vec3(mod(uSurfaceSeed * 0.613, 53.0), 7.7, mod(uSurfaceSeed * 0.287, 47.0));
         // Damped only lightly: fully, every flank was one smooth sheet of
         // debris and the mountains read as sand dunes.
-        vec4 worn = erodedd(q, octaves, 0.5, 0.15);
+        // Where gullies are cut afterwards they supply the fine relief, so the
+        // ranges under them fall off faster. At a half every octave is as steep
+        // as the last and the land broke up into even black specks.
+        bool gullied = uGully.y > 0.0;
+        // Four octaves of range and the rest is cut by water: gullies only join
+        // into branches when the slope they run down is smooth at their own size.
+        if (gullied) octaves = min(octaves, 4.0);
+        vec4 worn = erodedd(q, octaves, gullied ? 0.45 : 0.5, gullied ? 0.3 : 0.15);
         float scale = uErosion * highland;
         t.x += worn.x * scale;
         t.yzw += worn.yzw * uErosionFreq * scale;
@@ -488,7 +500,7 @@ const RELIEF_GLSL = /* glsl */ `
       // octaves at most: past that the direction's own precision shows.
       float cragOct = log2(0.5 / max(pixelAngle * 3000.0, 1e-12));
       float slope = length(t.yzw - d * dot(t.yzw, d)) / uRadius;
-      float rugged = (0.3 + 0.7 * high) * smoothstep(0.04, 0.22, slope);
+      float rugged = uGully.y > 0.0 ? 0.0 : (0.3 + 0.7 * high) * smoothstep(0.04, 0.22, slope);
       if (cragOct > 0.5 && rugged > 0.01) {
         vec4 crag = ridgedd(d * 3000.0 + 9.1, int(clamp(cragOct, 1.0, 6.0)));
         float c = scale * 0.035 * rugged * smoothstep(0.5, 1.5, cragOct);
@@ -580,9 +592,19 @@ const RELIEF_GLSL = /* glsl */ `
       // Then the rift, which is younger than the plains it cuts through, and the
       // volcanoes, which stand on top of them.
       if (uRiftCoverage > 0.001) {
+        vec3 course = d;
+        float width = uRiftWidth;
+        if (uGully.y > 0.0) {
+          // Rock breaks along the weaknesses it already has: walls that jog and
+          // flare, not a ribbon of one width.
+          vec4 jog = fbmd(d * 11.0 + 4.7, 4, 2.13, 0.55);
+          vec4 flare = noised(d * 6.3 + 29.0);
+          course = normalize(d + jog.yzw * 0.011 + flare.yzw * 0.012);
+          width *= clamp(1.0 + flare.x * 1.1 + jog.x * 0.9, 0.35, 2.2);
+        }
         t += riftTerrain(
-          d, provinceMask(crust, uRiftCoverage, 0.04),
-          uRiftFreq, uRiftDepth, max(uRiftWidth, 1e-4)
+          course, provinceMask(crust, uRiftCoverage, 0.04),
+          uRiftFreq, uRiftDepth, max(width, 1e-4)
         );
       }
       if (uVolcanoCoverage > 0.001) {
@@ -594,6 +616,32 @@ const RELIEF_GLSL = /* glsl */ `
           d, provinceMask(vec4(-crust.x, -crust.yzw), uVolcanoCoverage, 0.05),
           uVolcanoFreq, uVolcanoHeight, uVolcanoDensity
         );
+      }
+    }
+
+    // Water and wind come last: they work on the land everything else built.
+    vec3 weatherSeed = vec3(mod(uSurfaceSeed * 0.57, 43.0), mod(uSurfaceSeed * 0.91, 39.0), mod(uSurfaceSeed * 0.23, 51.0));
+    if (uRiver.x > 0.0 && uSeaLevelKm > 0.0) {
+      t = riverValleys(t, d, uRiver.x, uSeaLevelKm, max(uRiver.y / uRadius, pixelAngle * 0.7), weatherSeed);
+    }
+    if (uGully.y > 0.0) {
+      float cuts = min(uGully.z, log2(0.35 / max(pixelAngle * uGully.x, 1e-12)));
+      // The seabed is not weathered by rain.
+      float dry = uSeaLevelKm > 0.0 ? smoothstep(-0.05, 0.15, t.x - uSeaLevelKm) : 1.0;
+      if (cuts > 0.0 && dry > 0.0) {
+        float bed;
+        t = carveGullies(t, d, uGully.x, cuts, uGully.y * dry, uRadius, weatherSeed, bed);
+        marks.x = max(marks.x, bed * uGully.w);
+      }
+    }
+    if (uDunes.y > 0.0) {
+      float sand = smoothstep(-0.05, 0.22, noised(d * uDunes.z + weatherSeed).x);
+      float slope = length(t.yzw - d * dot(t.yzw, d)) / uRadius;
+      sand *= 1.0 - smoothstep(0.05, 0.16, slope);
+      if (uSeaLevelKm > 0.0) sand *= smoothstep(0.02, 0.2, t.x - uSeaLevelKm);
+      if (sand > 0.002) {
+        vec3 wind = normalize(vec3(sin(uSurfaceSeed), 0.35 * cos(uSurfaceSeed * 1.7), cos(uSurfaceSeed)));
+        t += duneField(d, uDunes.x, uDunes.y, wind, weatherSeed.x, pixelAngle) * sand;
       }
     }
 
@@ -766,6 +814,12 @@ const VERTEX = /* glsl */ `
   attribute vec3 iUp;
   attribute float iLevel;
   attribute float iMorph;
+  attribute float iSlot;
+
+  // Heights already worked out for this patch, one texel per grid vertex.
+  uniform sampler2D uPatchHeights;
+  uniform float uPatchCache;
+  uniform float uPatchColumns;
 
   uniform float uFlattening;
   uniform float uPatchResolution;
@@ -802,6 +856,12 @@ const VERTEX = /* glsl */ `
   ${RELIEF_GLSL}
   ${HEIGHT_GLSL}
 
+  float storedHeight(vec2 at) {
+    ivec2 tile = ivec2(mod(iSlot, uPatchColumns), floor(iSlot / uPatchColumns));
+    int size = int(uPatchResolution) + 1;
+    return texelFetch(uPatchHeights, tile * size + ivec2(floor(at * uPatchResolution + 0.5)), 0).r;
+  }
+
   void main() {
     // Slide this vertex onto the parent patch's lattice, by iMorph.
     //
@@ -827,8 +887,11 @@ const VERTEX = /* glsl */ `
     vec3 cube = iOrigin + warped.x * iRight + warped.y * iUp;
     vec3 dir = normalize(cube);
 
-    float pixelAngle = pixelAngleAt(dir);
-    float height = surfaceHeightKm(dir, pixelAngle);
+    // Part way through a morph the vertex lies on the line between two grid
+    // points, so its height does too.
+    float height = uPatchCache > 0.5 && iSlot >= 0.0
+      ? mix(storedHeight(grid), storedHeight(lattice), morph)
+      : surfaceHeightKm(dir, pixelAngleAt(dir));
 
     // Skirt vertices drop below the surface so the curtain fills any crack
     // against a coarser neighbour. The gap it has to cover is the relief across
@@ -1137,13 +1200,19 @@ uniform float uWaveTime;
   vec3 proceduralAlbedo(vec3 dir, float pixelAngle) {
     if (uBanding > 0.001) return zonalAlbedo(dir, pixelAngle);
 
-    vec3 p = dir * uPaletteFreq + uSurfaceSeed;
+    // Turned off the axes, where the noise lattice would otherwise show as a
+    // straight edge down the middle of a continent.
+    const mat3 TURN = mat3(0.36, 0.48, -0.8, -0.8, 0.6, 0.0, 0.48, 0.64, 0.6);
+    vec3 p = (uNaturalSurface > 0.5 ? TURN * dir : dir) * uPaletteFreq + uSurfaceSeed;
 
     // Two independent fields: one broad enough to make continents, one finer for
     // the patchiness within them. Using one field for both would tie the size of
     // a province to the size of the mottling inside it.
-    float province = fbmd(p, 4, 2.11, 0.5).x * 0.5 + 0.5;
-    float mottle = fbmd(p * 4.3 + 17.0, 3, 2.31, 0.5).x * 0.5 + 0.5;
+    vec4 patches = fbmd(p * 4.3 + 17.0, 3, 2.31, 0.5);
+    float mottle = patches.x * 0.5 + 0.5;
+    // An invented world's provinces are drawn out along the finer field, so
+    // their edges run in tongues and streaks rather than round blotches.
+    float province = fbmd(p + patches.yzw * 0.1 * uNaturalSurface, 4, 2.11, 0.5).x * 0.5 + 0.5;
 
     vec3 colour = mix(uPaletteA, uPaletteB, smoothstep(0.28, 0.72, province));
     colour = mix(colour, uPaletteC, smoothstep(0.58, 0.95, mottle) * 0.75);
@@ -1157,10 +1226,11 @@ uniform float uWaveTime;
       colour = mix(colour, uPaletteD, smoothstep(uIceLatitude - 0.1, uIceLatitude + 0.06, edge));
     }
 
+    float strata=0.0;
     if(uNaturalSurface>.5){
       int octaves=int(clamp(log2(.35/max(pixelAngle*uPaletteFreq*9.0,1e-8)),1.0,6.0));
-      float strata=fbmd(p*9.0+37.2,octaves,2.09,.55).x;
-      colour*=.85+strata*.5;
+      strata=fbmd(p*9.0+37.2,octaves,2.09,.55).x;
+      colour*=.88+strata*.95;
       colour=mix(colour,uPaletteC*.8,smoothstep(.03,.28,strata)*.25);
     }
     if(uExoMountains.z>0.5){
@@ -1169,8 +1239,10 @@ uniform float uWaveTime;
       float kind=uExoMountains.z;
       // Reuse the seeded province fields instead of evaluating six additional
       // noise octaves per pixel. Their frequency already varies per world.
-      float broad=province*2.0-1.0;
-      float veins=mottle*2.0-1.0;
+      // The finest field frays the edges of the broad ones, so that provinces
+      // meet in detail down to the pixel instead of in a blur.
+      float broad=province*2.0-1.0+strata*.75;
+      float veins=mottle*2.0-1.0+strata*.5;
       // Keep the planet's unique mineral palette. Hard-coded family colours
       // here used to erase all the variation supplied by the catalogue seed.
       float weathering=smoothstep(-.5,.5,broad);
@@ -1182,7 +1254,7 @@ uniform float uWaveTime;
       }else if(kind<4.5)weathering=smoothstep(-.4,.55,veins+broad*.4);
       else if(kind>5.5)weathering=smoothstep(-.45,.25,broad);
       vec3 minerals=mix(uPaletteB,uPaletteA,weathering);
-      minerals=mix(minerals,uPaletteC,smoothstep(-.05,.65,veins)*.45);
+      minerals=mix(minerals,uPaletteC,smoothstep(-.05,.6,veins)*.45);
       colour=mix(colour,minerals,.75)*(.92+.12*veins);
 
     }
@@ -1196,6 +1268,9 @@ uniform float uWaveTime;
    * blocks, which is computed here because it falls out of the same crater walk.
    */
   float gFloodFill;
+  // How far this point stands proud of the ground round it, as a slope.
+  float gStanding = 0.0;
+  ${CLOUD_SHADOW_GLSL}
 
   /**
    * The procedural relief read from the terrain cache, at the level whose texel
@@ -1211,7 +1286,7 @@ uniform float uWaveTime;
     // this level and the next one blended towards still cover the point.
     float lf = max(max(
       log2(max(cacheReach(g, 0), 1e-6) / 0.45),
-      log2(max(footprint, 1e-12) / uCacheT0)), 0.0);
+      log2(max(footprint, 1e-12) / uCacheT0) - 0.35 * uNaturalSurface), 0.0);
     int level = int(lf);
     if (!cacheUsable(level)) return 0.0;
     float blend = smoothstep(0.5, 1.0, fract(lf));
@@ -1231,6 +1306,7 @@ uniform float uWaveTime;
     terrain = vec4(h, relief.x * uCacheE + relief.y * uCacheN);
     marks = relief.zw;
     if (uTerrainShadows > 0.5) shadow = cacheShadow(g, dir, h, relief.xy, level);
+    gStanding = cacheStanding(g, level) * weight;
     return weight;
   }
 
@@ -1312,6 +1388,13 @@ uniform float uWaveTime;
       // wherever the mip level changed.
       float z = max(packed.z, 0.25);
       slope += (east * (-packed.x / z) + north * (packed.y / z)) * uDemStrength;
+    }
+
+    if (uNaturalSurface > 0.5 && uTestWorld < 0.5) {
+      // From orbit a true slope is under a pixel's worth of shading. Drawn
+      // steeper with distance, the way a relief map is, ranges and basins still
+      // show; at walking height nothing is added.
+      slope *= 1.0 + 2.6 * smoothstep(0.00004, 0.0008, pixelAngle);
     }
 
     // Tangential slope tilts the sphere normal away from the radial direction.
@@ -1452,11 +1535,32 @@ uniform float uWaveTime;
       // the peaks, thinning off the steepest faces where it cannot lie.
       float relief = uRadius * uTerrain;
       float above = (groundKm - max(uSeaLevelKm, 0.0)) / relief + (uSeaLevelKm > 0.0 ? 0.0 : 0.15);
+      // Basins hold dark fines and high country is bleached, by height alone, so
+      // the shape of the land can be read even with the sun behind you.
+      if (uNaturalSurface > 0.5) albedo *= mix(0.62, 1.22, smoothstep(-0.5, 0.7, above));
       vec3 rock = mix(uPaletteC, uPaletteB, 0.45) * 0.85;
       albedo = mix(albedo, rock, smoothstep(0.22, 0.6, above) * 0.55);
       float snowline = mix(0.75, 0.42, clamp(abs(dir.y) * 1.2, 0.0, 1.0));
       float snow = smoothstep(snowline, snowline + 0.12, above) * (1.0 - smoothstep(0.25, 0.6, steep));
       albedo = mix(albedo, uPaletteD, snow * step(0.01, uIceLatitude) * 0.9);
+    }
+    if (uNaturalSurface > 0.5 && uTestWorld < 0.5 && uBanding < 0.001) {
+      // Beds of rock laid down one on another, showing wherever a wall cuts
+      // across them. Gently folded, so they are not contour lines.
+      float bedKm = 0.09 + 0.16 * fract(uSurfaceSeed * 0.317);
+      float widthKm = pixelAngle * uRadius;
+      float cliff = smoothstep(0.03, 0.16, terrainSteep) * (1.0 - smoothstep(0.12, 0.5, widthKm / bedKm));
+      if (cliff > 0.01) {
+        float fold = noised(dir * uRadius / 9.0).x * 0.35 + noised(dir * uRadius / 1.7).x * 0.06;
+        float s = (groundKm + fold) / bedKm;
+        float layer = cwNoise(vec3(s, 3.7, uSurfaceSeed)) * 0.6 + cwNoise(vec3(s * 3.1, 9.1, uSurfaceSeed)) * 0.4;
+        vec3 bed = mix(uPaletteB * 0.85, uPaletteC * 1.1, smoothstep(0.25, 0.75, layer));
+        albedo = mix(albedo, bed, cliff * 0.7);
+      }
+      // Fines wash off the crests and settle in the hollows.
+      float proud = clamp(gStanding * 5.0, -1.0, 1.0);
+      albedo = mix(albedo, albedo * mix(vec3(1.0), uPaletteB / max(max(uPaletteB.r, uPaletteB.g), max(uPaletteB.b, 0.02)), 0.6) * 0.72, max(-proud, 0.0));
+      albedo *= 1.0 + 0.28 * max(proud, 0.0);
     }
     if (uSlopeRock > 0.001) {
       vec3 rock = mix(uPaletteC, uPaletteB, 0.35);
@@ -1464,6 +1568,12 @@ uniform float uWaveTime;
     }
     if (uIceLatitude > 0.01 && uHasColourMap < 0.5) {
       albedo = mix(albedo, uPaletteD, smoothstep(uIceLatitude - 0.08, uIceLatitude + 0.04, abs(dir.y)) * (1.0 - steep * 0.7));
+    }
+    if (uNaturalSurface > 0.5) {
+      // Even fresh snow gives back less than this once it lies on real ground;
+      // past it the lit side clips to paper.
+      float brightest = max(max(albedo.r, albedo.g), albedo.b);
+      albedo *= min(1.0, 0.66 / max(brightest, 1e-3));
     }
     if (uTestWorld > 0.5) albedo = testBiomeColour(dir, groundKm, terrainSteep, pixelAngle);
     if (wet > 0.0 && uHasColourMap < 0.5) {
@@ -1555,13 +1665,30 @@ uniform float uWaveTime;
     }
     shade *= ringShade;
 
-    vec3 colour = albedo * uSunColour * uSunIntensity * shade;
+    // What the open sky and the sun can reach, from how sunken the point is.
+    float open = clamp(1.0 + min(gStanding, 0.0) * 3.2, 0.25, 1.0);
+    shade *= mix(1.0, open, 0.35);
+    vec3 sunlight = uSunColour;
+    if (uNaturalSurface > 0.5 && uAtmosphereDensity > 0.0) {
+      // A low sun shines through far more air, which takes out the colour the
+      // sky is made of. Relative to overhead, so noon stays as it was.
+      float up = dot(dir, uSunDir);
+      float airMass = min(1.0 / (max(up, 0.0) + 0.03), 14.0) - 1.0;
+      float peak = max(max(uAtmosphereTint.r, uAtmosphereTint.g), max(uAtmosphereTint.b, 0.01));
+      sunlight *= exp(-0.11 * min(uAtmosphereDensity, 2.0) * uAtmosphereTint / peak * airMass);
+      if (uVolumeClouds > 0.5 && uCloudCover > 0.001 && lit > 0.001) {
+        // Where the sunbeam to this point crosses the cloud layer.
+        vec3 through = normalize(dir + uSunDir * min(0.0012 / max(up, 0.06), 0.02));
+        shade *= 1.0 - 0.62 * cloudShade(through, uCloudCover, uCloudFreq, uCloudSeed);
+      }
+    }
+    vec3 colour = albedo * sunlight * uSunIntensity * shade;
     // Fill for what the sun does not reach directly: skylight under an
     // atmosphere, and on an airless world the much fainter light thrown back
     // off the sunlit ground around. Without it every shadow is a hole.
     float dayside = smoothstep(-0.08, 0.15, dot(dir, uSunDir)) * eclipse;
     colour += albedo * uSunColour * uSunIntensity * uSkyFill * dayside
-      * (0.55 + 0.45 * dot(normal, dir));
+      * (0.55 + 0.45 * dot(normal, dir)) * open;
 
     // Reflected light from the host planet — earthshine, and its equivalent on
     // the moons of the giants. Scaled by the same exposure as direct sunlight, so
@@ -1612,6 +1739,13 @@ uniform float uWaveTime;
         // Faces tipped towards the sun catch more of it, and the troughs read
         // darker: the shading that makes the surface look like it moves.
         colour *= 1.0 + clamp(dot(waveNormal - normal, uSunDir) * 1.4, -0.35, 0.35) * waveVis;
+      }
+      if (uNaturalSurface > 0.5 && uAtmosphereDensity > 0.0) {
+        // Seen at a slant water is a mirror, and what it mirrors is the sky.
+        float facing = max(dot(waveNormal, view), 0.0);
+        float mirror = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
+        vec3 sky = mix(uAtmosphereTint, vec3(0.75), 0.35) * sunlight * uSunIntensity * 0.32 * dayside;
+        colour = mix(colour, sky, clamp(mirror, 0.0, 0.7) * water);
       }
       vec3 halfway = normalize(uSunDir + view);
       float sharp = mix(90.0, 260.0, clamp(waveVis * 1.5, 0.0, 1.0));
@@ -1951,6 +2085,25 @@ const SKY_COMMON = /* glsl */ `
   }
 
   /**
+   * The same column taken from o right out to space, without a march: Chapman's
+   * function for a curved exponential atmosphere, in Schuler's closed form. One
+   * of these stands in for a whole inner loop at every step of the view ray.
+   */
+  vec2 columnToSpace(vec3 o, vec3 d) {
+    float r = length(o);
+    float mu = dot(o, d) / r;
+    vec2 heights = vec2(uScaleHeight, uMieHeight);
+    vec2 c = sqrt(1.5707963 * r / heights);
+    vec2 here = exp(-vec2(max(r - uRadius, 0.0)) / heights);
+    vec2 slant = c / ((c - 1.0) * abs(mu) + 1.0);
+    if (mu >= 0.0) return heights * here * slant;
+    // Pointing down: through the lowest point and out the other side.
+    float low = r * sqrt(max(1.0 - mu * mu, 0.0));
+    vec2 deepest = exp(-vec2(max(low - uRadius, 0.0)) / heights);
+    return heights * max(2.0 * sqrt(1.5707963 * low / heights) * deepest - slant * here, vec2(0.0));
+  }
+
+  /**
    * The stretch undoes the shell's oblateness so everything downstream can work
    * against a sphere, which is what the haze pass does too.
    */
@@ -2116,8 +2269,7 @@ const SKY_INSCATTER_FRAGMENT = /* glsl */ `
       vec2 blocked = sphereSpan(p, uSunDir, uRadius);
       if (blocked.x > 0.0 && blocked.y > blocked.x) continue;
 
-      vec2 toSun = sphereSpan(p, uSunDir, uShellRadius);
-      vec2 lightColumn = columnAlong(p, uSunDir, max(toSun.y, 0.0));
+      vec2 lightColumn = columnToSpace(p, uSunDir);
       vec3 tau = uRayleigh * (viewColumn.x + lightColumn.x)
         + vec3(uMie * (viewColumn.y + lightColumn.y));
       vec3 transmittance = exp(-tau);
@@ -2275,7 +2427,7 @@ export class Planet {
       // positions that fine hold still.
       maxLevel: spec.maxLevel ?? 19,
       maxPatches: spec.maxPatches ?? DEFAULT_MAX_PATCHES,
-      pixelsPerQuad: spec.pixelsPerQuad ?? 7,
+      pixelsPerQuad: spec.pixelsPerQuad ?? 10,
     });
 
     const dem = spec.dem ?? null;
@@ -2369,6 +2521,9 @@ export class Planet {
         uNaturalSurface: { value: spec.naturalSurface ? 1 : 0 },
         uExoMountains: { value: new Vector3(...(spec.exoMountains ?? [0,1,0])) },
         uExoWeather: { value: new Vector4(...(spec.exoWeather ?? [0,0,0,0])) },
+        uGully: { value: new Vector4(...(spec.gullies ?? [100, 0, 0, 0])) },
+        uDunes: { value: new Vector3(...(spec.dunes ?? [4000, 0, 4])) },
+        uRiver: { value: new Vector2(...(spec.rivers ?? [0, 0])) },
         uOceanRelief: { value: spec.oceanReliefKm ?? 0 },
         uLandRelief: { value: spec.landReliefKm ?? 0 },
         uErosion: { value: spec.erosion ?? 0 },
@@ -2483,6 +2638,11 @@ export class Planet {
       stencilZPass: ReplaceStencilOp,
     });
 
+    this.patchHeights = new PatchHeights({
+      sphere: this.sphere,
+      uniforms: this.material.uniforms,
+      chunks: SURFACE_UNIFORMS_GLSL + TERRAIN_GLSL + FRACTURE_GLSL + RELIEF_GLSL + HEIGHT_GLSL,
+    });
     this.mesh = new Mesh(this.sphere.geometry, this.material);
     this.mesh.frustumCulled = false;
     // The camera in this mesh's own frame, taken from the matrices actually
@@ -2517,12 +2677,19 @@ export class Planet {
       modelView.multiplyMatrices(camera.matrixWorldInverse, this.mesh.matrixWorld);
       viewRotation.setFromMatrix4(modelView);
       this.terrainCache?.update(_renderer, eye);
+      this.patchHeights.flush(_renderer);
     };
     if (TerrainCache.suits(spec, this.material.uniforms)) {
       this.terrainCache = new TerrainCache({
         uniforms: this.material.uniforms,
         chunks: SURFACE_UNIFORMS_GLSL + TERRAIN_GLSL + FRACTURE_GLSL + RELIEF_GLSL + HEIGHT_GLSL,
         radiusKm: this.radius,
+        // An invented world's land is placed by a single-float direction, good
+        // to half a metre on an Earth. Texels finer than that would only store
+        // its rounding, so the stack starts coarser and reaches far further.
+        ...(spec.naturalSurface && !spec.testWorld
+          ? { finestKm: Math.max(0.00003, this.radius * 3e-7), ceilingKm: this.radius * 0.06, anchorAngle: 0.05 }
+          : {}),
       });
     }
     this.mesh.name = `${spec.key}-surface`;
@@ -3059,7 +3226,10 @@ export class Planet {
     // pixel, so telling it the pixels are wider than they are drops octaves in
     // the order they stop being visible — the finest first — rather than
     // clipping the terrain at some arbitrary count.
-    u.uPixelsPerRadian.value = pixelsPerRadian * detailScale;
+    // Ground read back from the terrain cache costs the same however fine it is,
+    // so there dropping octaves would only blur it.
+    const cached = u.uCacheOn?.value > 0.5 && !spec.testWorld;
+    u.uPixelsPerRadian.value = pixelsPerRadian * (cached ? Math.max(detailScale, 1) : detailScale);
     if (this._microDetail === undefined) this._microDetail = u.uMicroDetail.value;
     u.uMicroDetail.value = microDetail ? this._microDetail : 0;
     const altitudeRadii = distance / this.radius;
@@ -3067,12 +3237,11 @@ export class Planet {
     // terminator, which is the one place relief shows from up there.
     const fill = spec.skyFill ?? (u.uRockDensity.value <= 0 ? 0 : spec.atmosphere ? 0.12 : 0.045);
     u.uSkyFill.value = fill * clamp(1 - distance / 80, 0, 1);
-    const quad = (this.spec.pixelsPerQuad ?? 7) / Math.max(patchScale, 0.05);
-    // Standing on the ground, the stones and soil are drawn per pixel and the
-    // mesh only has to carry the land; packing quads as tight as on a low pass
-    // spends the budget on a million vertices of terrain nobody can see move.
-    this.sphere.pixelsPerQuad = altitudeRadii < 0.0005 ? Math.max(5, quad * 0.75)
-      : altitudeRadii < 0.05 ? Math.max(3.5, quad * 0.55) : quad;
+    const quad = (this.spec.pixelsPerQuad ?? 10) / Math.max(patchScale, 0.05);
+    // Shading takes its relief per pixel, so the mesh only carries silhouettes.
+    // Quads a few pixels wide put most pixels on a triangle's edge, where each
+    // is shaded several times over: that alone was a third of a low pass.
+    this.sphere.pixelsPerQuad = altitudeRadii < 0.05 ? Math.max(8, quad * 0.85) : quad;
     // Near the ground the frame is paid for in fragments, not patches, and a
     // budget cut there is what leaves the far side of the view unrefined.
     this.sphere.maxPatches = Math.max(
@@ -3161,6 +3330,8 @@ export class Planet {
     const scaled = this._cameraLocal.copy(cameraLocal).divide(u.uAxisScale.value).divideScalar(this.radius);
     this.sphere.cullRadius = 1 + groundKm / this.radius;
     this.sphere.cullRelief = Math.min(12, this.radius * 0.05) / this.radius;
-    return this.sphere.update(scaled, pixelsPerRadian, viewLocal ?? null, coneCos ?? -1);
+    const count = this.sphere.update(scaled, pixelsPerRadian, viewLocal ?? null, coneCos ?? -1);
+    this.patchHeights.assign(scaled, pixelsPerRadian);
+    return count;
   }
 }

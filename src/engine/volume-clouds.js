@@ -1,5 +1,31 @@
 import { BackSide, Mesh, ShaderMaterial, SphereGeometry } from 'three';
 
+/**
+ * The same weather the volume draws, cut to its first few octaves, for the
+ * shadow it lays on the ground. A shadow's edge is blurred by the sun's width,
+ * so the fine tearing left out here would not show.
+ */
+export const CLOUD_SHADOW_GLSL = /* glsl */ `
+  float cwHash(vec3 p){p=fract(p*.1031);p+=dot(p,p.yzx+33.33);return fract((p.x+p.y)*p.z);}
+  float cwNoise(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);
+    return mix(mix(mix(cwHash(i),cwHash(i+vec3(1,0,0)),f.x),mix(cwHash(i+vec3(0,1,0)),cwHash(i+vec3(1,1,0)),f.x),f.y),
+      mix(mix(cwHash(i+vec3(0,0,1)),cwHash(i+vec3(1,0,1)),f.x),mix(cwHash(i+vec3(0,1,1)),cwHash(i+1.0),f.x),f.y),f.z);}
+  float cloudShade(vec3 d,float cover,float cells,float seed){
+    vec3 q=d*cells+seed;
+    q+=(vec3(cwNoise(q*.65),cwNoise(q*.65+17.1),cwNoise(q*.65-9.3))-.5)*1.4;
+    float systems=cwNoise(q*.9)*.62+cwNoise(q*2.1+5.3)*.38;
+    float t=mix(.74,.26,cover);
+    // Clear of any cloud whatever the octaves below add.
+    if(systems*.58+.42<t-.06)return 0.0;
+    q*=3.5;
+    float sum=0.0,amp=.55,total=0.0;
+    mat3 rot=mat3(0.,.8,.6,-.8,.36,-.48,-.6,-.48,.64);
+    for(int i=0;i<4;i++){sum+=amp*cwNoise(q);total+=amp;q=rot*q*2.07+11.7;amp*=.58;}
+    sum+=amp*1.2*.5;total+=amp*1.2;
+    return smoothstep(t-.06,t+.08,mix(systems,sum/total,.42));
+  }
+`;
+
 // A bounded spherical cloud volume. Rays integrate the near weather layer;
 // hollow space and the planet itself are skipped analytically. This gives the
 // deck thickness, parallax and self-shadowing from above, below and inside.

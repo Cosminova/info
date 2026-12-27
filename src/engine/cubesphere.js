@@ -169,14 +169,19 @@ export class CubeSphere {
     this.ups = new Float32Array(maxPatches * 3);
     this.levels = new Float32Array(maxPatches);
     this.morphs = new Float32Array(maxPatches);
+    // Which tile of the height atlas each patch reads, -1 for none, and the
+    // quadtree address that identifies the patch from one frame to the next.
+    this.slots = new Float32Array(maxPatches).fill(-1);
+    this.ids = new Float64Array(maxPatches);
 
     this.originAttr = new InstancedBufferAttribute(this.origins, 3);
     this.rightAttr = new InstancedBufferAttribute(this.rights, 3);
     this.upAttr = new InstancedBufferAttribute(this.ups, 3);
     this.levelAttr = new InstancedBufferAttribute(this.levels, 1);
     this.morphAttr = new InstancedBufferAttribute(this.morphs, 1);
+    this.slotAttr = new InstancedBufferAttribute(this.slots, 1);
     for (const attr of [
-      this.originAttr, this.rightAttr, this.upAttr, this.levelAttr, this.morphAttr,
+      this.originAttr, this.rightAttr, this.upAttr, this.levelAttr, this.morphAttr, this.slotAttr,
     ]) {
       attr.setUsage(35048); // DynamicDrawUsage
     }
@@ -185,6 +190,7 @@ export class CubeSphere {
     this.geometry.setAttribute('iUp', this.upAttr);
     this.geometry.setAttribute('iLevel', this.levelAttr);
     this.geometry.setAttribute('iMorph', this.morphAttr);
+    this.geometry.setAttribute('iSlot', this.slotAttr);
 
     this._corner = new Vector3();
     this._centre = new Vector3();
@@ -201,6 +207,7 @@ export class CubeSphere {
     this._nUp = new Float32Array(capacity * 3);
     this._nLevel = new Int32Array(capacity);
     this._nMorph = new Float32Array(capacity);
+    this._nId = new Float64Array(capacity);
     this._nError = new Float64Array(capacity);
     this._capacity = capacity;
 
@@ -280,6 +287,8 @@ export class CubeSphere {
         face.up[0], face.up[1], face.up[2],
         // A cube face is never merged into anything, so it never morphs.
         0, 0,
+        // Starting at 8 keeps every level's addresses in a range of its own.
+        8 + f,
       );
     }
 
@@ -318,19 +327,23 @@ export class CubeSphere {
     this.upAttr.addUpdateRange(0, this.patchCount * 3);
     this.levelAttr.addUpdateRange(0, this.patchCount);
     this.morphAttr.addUpdateRange(0, this.patchCount);
+    this.slotAttr.addUpdateRange(0, this.patchCount);
     this.originAttr.needsUpdate = true;
     this.rightAttr.needsUpdate = true;
     this.upAttr.needsUpdate = true;
     this.levelAttr.needsUpdate = true;
     this.morphAttr.needsUpdate = true;
+    this.slotAttr.needsUpdate = true;
     this.geometry.instanceCount = this.patchCount;
     return this.patchCount;
   }
 
-  _emit(ox, oy, oz, rx, ry, rz, ux, uy, uz, level, morph) {
+  _emit(ox, oy, oz, rx, ry, rz, ux, uy, uz, level, morph, id) {
     if (this.patchCount >= this.maxPatches) return;
     const i = this.patchCount++;
     this.morphs[i] = morph;
+    this.ids[i] = id;
+    this.slots[i] = -1;
     this.origins[i * 3] = ox;
     this.origins[i * 3 + 1] = oy;
     this.origins[i * 3 + 2] = oz;
@@ -347,7 +360,7 @@ export class CubeSphere {
   /**
    * Tests a candidate patch and, if it can be seen, records it for refinement.
    */
-  _consider(ox, oy, oz, rx, ry, rz, ux, uy, uz, level, morph) {
+  _consider(ox, oy, oz, rx, ry, rz, ux, uy, uz, level, morph, id) {
     const cameraLocal = this._cameraLocal;
     const cameraDistance = this._cameraDistance;
 
@@ -412,6 +425,7 @@ export class CubeSphere {
     this._nUp[i3 + 2] = uz;
     this._nLevel[node] = level;
     this._nMorph[node] = morph;
+    this._nId[node] = id;
     // Screen-space error: patch edge length over distance, in pixels. Ground
     // seen edge-on covers that many pixels across but far fewer up the screen,
     // and splitting it as if seen face-on spends most of a low camera's budget
@@ -457,7 +471,7 @@ export class CubeSphere {
           oz + hrz * i + huz * j,
           hrx, hry, hrz,
           hux, huy, huz,
-          level, childMorph,
+          level, childMorph, this._nId[node] * 4 + j * 2 + i,
         );
       }
     }
@@ -469,7 +483,7 @@ export class CubeSphere {
       this._nOrigin[i3], this._nOrigin[i3 + 1], this._nOrigin[i3 + 2],
       this._nRight[i3], this._nRight[i3 + 1], this._nRight[i3 + 2],
       this._nUp[i3], this._nUp[i3 + 1], this._nUp[i3 + 2],
-      this._nLevel[node], this._nMorph[node],
+      this._nLevel[node], this._nMorph[node], this._nId[node],
     );
   }
 }

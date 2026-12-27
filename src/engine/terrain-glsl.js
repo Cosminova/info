@@ -1074,4 +1074,120 @@ export const TERRAIN_GLSL = /* glsl */ `
   float craterOctaveLimit(float baseFreq, float sampleAngle) {
     return log2(1.0 / max(baseFreq * sampleAngle * 2.0, 1e-9)) / log2(CRATER_LACUNARITY);
   }
+
+  // --- running water and wind -----------------------------------------------
+
+  /**
+   * Branching gullies cut into whatever terrain is handed in.
+   *
+   * Water runs down the slope, so each octave lays stripes along the slope the
+   * coarser ones have left. The sides of those stripes are slopes of their own,
+   * and the next octave runs down them, which is what makes tributaries join at
+   * an angle. Every point is worked out alone, so there are no tiles to seam and
+   * the mesh, the shading and the ground probe agree. The idea is Rune Skovbo
+   * Johansen's erosion filter; this is a separate implementation on a sphere.
+   *
+   * t is height in km and its gradient per radian. depth is how deep a gully is
+   * as a fraction of its spacing. It only ever cuts, so peaks keep their height.
+   * bed comes back near 1 along the channels, where sediment collects. The
+   * gradient leaves out how the stripes turn, a small error on the light only.
+   */
+  vec4 carveGullies(
+    vec4 t, vec3 d, float freq, float octaves, float depth, float radiusKm, vec3 seed, out float bed
+  ) {
+    bed = 0.0;
+    float keep = 1.0;
+    for (int i = 0; i < 9; i++) {
+      float w = clamp(octaves - float(i), 0.0, 1.0);
+      if (w <= 0.0) break;
+      vec3 downhill = t.yzw - d * dot(t.yzw, d);
+      float run = length(downhill);
+      // Flat ground sheds no water, so nothing is cut there.
+      float grip = smoothstep(0.012, 0.2, run / radiusKm);
+      if (grip < 0.002) break;
+      vec3 across = cross(d, downhill) / run;
+
+      vec3 p = d * freq + seed;
+      vec3 cell = floor(p);
+      vec3 f = p - cell;
+      vec3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+      vec2 wave = vec2(0.0);
+      for (int k = 0; k < 8; k++) {
+        vec3 c = vec3(float(k & 1), float((k >> 1) & 1), float((k >> 2) & 1));
+        vec3 b = mix(1.0 - u, u, c);
+        vec3 pivot = c + (hash33(cell + c) - 0.5) * 0.8;
+        float phase = 6.2831853 * dot(f - pivot, across);
+        wave += b.x * b.y * b.z * vec2(cos(phase), sin(phase));
+      }
+      // Neighbouring cells out of step cancel; bringing the wave back to full
+      // height keeps ridges and beds unbroken.
+      wave /= max(length(wave), 0.3);
+
+      float amp = radiusKm / freq * depth * grip * keep * w;
+      t.x -= amp * (0.5 - 0.5 * wave.x);
+      t.yzw -= across * (amp * 3.14159265 * freq * wave.y);
+      float low = 0.5 - 0.5 * wave.x;
+      bed = max(bed * 0.85, low * low * low * grip * w);
+      // Finer gullies die out on the crests and beds of coarser ones, which
+      // keeps those lines crisp.
+      keep *= 1.0 - 0.55 * wave.x * wave.x;
+      freq *= 2.03;
+      seed += 17.31;
+    }
+    return t;
+  }
+
+  /**
+   * Dunes: a long climb on the windward side and a short slip face to lee, big
+   * ones with small ones riding on them. wind is one direction for the world.
+   */
+  vec4 duneField(vec3 d, float freq, float heightKm, vec3 wind, float seed, float pixelAngle) {
+    const float CREST = 0.72;
+    vec4 total = vec4(0.0);
+    for (int i = 0; i < 2; i++) {
+      float fade = 1.0 - smoothstep(0.12, 0.35, pixelAngle * freq);
+      if (fade <= 0.0) break;
+      vec4 bend = noised(d * freq * 0.21 + seed);
+      vec4 size = noised(d * freq * 0.47 - seed);
+      float s = dot(d, wind) * freq + bend.x * 1.6;
+      vec3 ds = wind * freq + bend.yzw * freq * 0.336;
+      float f = fract(s);
+      float x = f < CREST ? f / CREST : (1.0 - f) / (1.0 - CREST);
+      float h = f < CREST ? x * x * (3.0 - 2.0 * x) : x;
+      float dh = f < CREST ? 6.0 * x * (1.0 - x) / CREST : -1.0 / (1.0 - CREST);
+      float amp = heightKm * fade * (0.3 + 0.7 * smoothstep(-0.35, 0.4, size.x));
+      total += vec4(h * amp, ds * (dh * amp));
+      freq *= 8.3;
+      heightKm *= 0.1;
+    }
+    return total;
+  }
+
+  /**
+   * Rivers winding across the lowlands to the sea. The channel is cut just
+   * below sea level so the flooding that draws the sea fills it too, and its
+   * valley is graded down towards it. Highlands are left to the gullies.
+   */
+  vec4 riverValleys(vec4 t, vec3 d, float freq, float seaKm, float widthRad, vec3 seed) {
+    float above = t.x - seaKm;
+    if (above <= 0.0 || above > 1.6) return t;
+    float low = 1.0 - smoothstep(0.35, 1.6, above);
+    vec4 bend = noised(d * freq * 3.1 + seed.zxy);
+    vec4 fine = noised(d * freq * 11.0 + seed.yzx);
+    vec4 line = noised(d * freq + seed + bend.x * 0.22 + fine.x * 0.05);
+    float steepness = max(length(line.yzw) * freq, freq * 0.2);
+    // Distance to the river, in radians.
+    float away = abs(line.x) / steepness;
+    float valleyWidth = widthRad * 14.0;
+    if (away > valleyWidth) return t;
+    float x = away / valleyWidth;
+    float valley = (1.0 - x * x) * (1.0 - x * x) * low;
+    vec3 dValley = sign(line.x) * line.yzw * freq / steepness * (-4.0 * x * (1.0 - x * x) / valleyWidth * low);
+    float channel = (1.0 - smoothstep(widthRad * 0.6, widthRad, away)) * smoothstep(0.02, 0.2, low);
+    t.x = seaKm + above * (1.0 - 0.85 * valley);
+    t.yzw = t.yzw * (1.0 - 0.85 * valley) - dValley * (0.85 * above);
+    t.x = mix(t.x, seaKm - 0.03, channel);
+    t.yzw *= 1.0 - channel;
+    return t;
+  }
 `;

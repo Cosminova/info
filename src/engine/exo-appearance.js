@@ -70,6 +70,45 @@ export function exoCharacter(name, d) {
     ...cloudRegime(name,d),
     craterFactor:(family.craters??.15)*(.6+r()*.9),
     geology:family.geology?.(r,size)??{},
+    ...weathering(name,d,kind,wet),
+  };
+}
+
+// How hard water, wind and ice have worked each family: gully depth over
+// spacing, and the height of its dunes in km.
+const WEATHERING={
+  alpine:{cut:[.10,.18]},
+  archipelago:{cut:[.08,.15]},
+  oceanic:{cut:[.06,.13]},
+  verdant:{cut:[.09,.16]},
+  rifted:{cut:[.08,.17],dunes:[.02,.10]},
+  desert:{cut:[.05,.13],dunes:[.08,.30]},
+  mesa:{cut:[.09,.17],dunes:[.03,.12]},
+  iron:{cut:[.06,.15],dunes:[.05,.20]},
+  volcanic:{cut:[.05,.13]},
+  sulfur:{cut:[.02,.07]},
+  carbon:{cut:[.05,.11],dunes:[.05,.18]},
+  salt:{cut:[.02,.07],dunes:[.03,.12]},
+  cratered:{cut:[.01,.06]},
+  glacial:{cut:[.06,.12],dunes:[.02,.07]},
+};
+
+/** One world's own weathering, drawn from its name so it is the same every visit. */
+function weathering(name, d, kind, wet) {
+  const r=rng(hashName(`${name}:weathering-v1`));
+  const between=([lo,hi])=>lo+r()*(hi-lo);
+  const {cut,dunes}=WEATHERING[kind];
+  const airless=d.volatiles==='airless';
+  const depth=between(cut)*(airless?.6:1.9);
+  const duneKm=between(dunes??[0,0]);
+  const riverSpacing=between([7,28]), riverKm=between([.35,1.8]);
+  return {
+    // How far worn ranges stand, from low swells to country that is all peaks.
+    ruggedness:.22+r()*r()*.55,
+    // Gullies to a range, depth over spacing, octaves (set by the radius), silt.
+    gullies:[2.6+r()*3,depth,0,.25+r()*.5],
+    dunes:dunes&&!airless?[d.radiusKm/(duneKm*(10+r()*4)),duneKm,2.5+r()*5]:undefined,
+    rivers:wet&&!airless?[riverSpacing,riverKm]:undefined,
   };
 }
 
