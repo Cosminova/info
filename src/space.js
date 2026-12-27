@@ -74,6 +74,7 @@ import { createDistantBodies } from './engine/distant-bodies.js';
 import { Warp } from './engine/warp.js';
 import { createLooks } from './engine/looks.js';
 import { PortraitStudio } from './engine/portrait.js';
+import { LightMeter } from './engine/light-meter.js';
 import { HolePair } from './engine/compact.js';
 import { createQuality } from './engine/quality.js';
 import { CraftField } from './engine/craft-motion.js';
@@ -2122,7 +2123,9 @@ const skyPass = new RenderPass(skyScene, skyCamera);
 const mainPass = new RenderPass(scene, camera);
 mainPass.clear = false;
 mainPass.clearDepth = true;
-const bloomPass = new UnrealBloomPass(new Vector2(1, 1), 0.22, 0.28, 0.97);
+/** Brightness past which something flares. */
+const BLOOM_FROM = 0.97;
+const bloomPass = new UnrealBloomPass(new Vector2(1, 1), 0.22, 0.28, BLOOM_FROM);
 // The target is half float, which overflows to infinity past 65504, and one
 // infinite or NaN pixel is enough for the bloom blur to smear into black
 // blocks that flicker from frame to frame. Clamped out before the blur sees it.
@@ -2237,6 +2240,8 @@ composer.addPass(skyPass);
 composer.addPass(mainPass);
 composer.addPass(holePass);
 composer.addPass(sanitizePass);
+const lightMeter = new LightMeter();
+composer.addPass(lightMeter);
 composer.addPass(bloomPass);
 composer.addPass(new OutputPass());
 const dither = createDitherPass();
@@ -2547,6 +2552,10 @@ const tmpBodyInverse = new Quaternion();
  */
 const cameraGround = { key: null, km: 0, at: 0, dir: new Vector3(), altitudeKm: Infinity };
 let groundExposure = 1;
+/** Where the brightest ground is put on foot: rock under a black sky, and anything under a lit one. */
+const BRIGHT_ROCK = 0.26;
+const BRIGHT_DAY = 0.8;
+const LEAST_EXPOSURE = 0.22;
 /** Sine of the sun's height over the horizon, at the point under the camera. */
 function sunHeightOver(key) {
   const u = surfaceOf(key)?.planet.material.uniforms;
@@ -2815,11 +2824,11 @@ function walkOnGround(surface, key, now) {
     walkSupport = new WalkSupport(surface.planet, renderer);
     walkSupport.epoch = controls.walkGroundEpoch;
   }
-  controls.walkGroundAt = (dir) => walkSupport.floor(dir);
+  controls.walkGroundAt = (dir) => walkSupport.footing(dir);
   controls.walkGroundAround = (dir) => walkSupport.highestAround(dir);
   controls.walkLandAt = (dir) => walkSupport.nearFloor(dir);
   walkSupport.measureNear(controls.walkLocal, controls.walkVelocity);
-  let floor = walkSupport.floor(controls.walkLocal, true);
+  let floor = walkSupport.floor(controls.walkLocal, true) ?? walkSupport.nearFloor(controls.walkLocal, true);
   // Just after touching down the relief is still arriving under your feet and
   // the measured patch is a frame or two behind it, so for that moment the
   // spot itself is measured every frame, whatever the wait.
@@ -4677,9 +4686,14 @@ function frame(now) {
   const airless = !surfaceOf(state.target)?.planet.atmosphereMaterial;
   // With the sun high the same ground is bright, and is stopped down instead.
   const sunHigh = standing && airless ? sunHeightOver(state.target) : 0;
-  const wanted = standing && airless ? 1.8 - 1.15 * Math.min(Math.max((sunHigh - 0.05) / 0.5, 0), 1) : 1;
+  let wanted = standing && airless ? 1.8 - 1.15 * Math.min(Math.max((sunHigh - 0.05) / 0.5, 0), 1) : 1;
+  // And however bright it turns out to be, it is not let burn out to white.
+  lightMeter.enabled = standing;
+  if (standing && lightMeter.bright > 0) wanted = Math.min(wanted, Math.max((airless ? BRIGHT_ROCK : BRIGHT_DAY) / lightMeter.bright, LEAST_EXPOSURE));
   groundExposure += (wanted - groundExposure) * Math.min(1, dt * 2);
   renderer.toneMappingExposure = groundExposure;
+  // Stopped down, it takes more light to flare.
+  bloomPass.threshold = BLOOM_FROM / Math.min(groundExposure, 1);
   dither.advance();
   let holeDrawn = false;
   for (const hole of blackHoles.values()) {

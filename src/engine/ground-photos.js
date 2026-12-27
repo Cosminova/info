@@ -137,7 +137,7 @@ export function groundPhotoUniforms(spec) {
     uGroundKind: { value: new Vector4(...kind) },
     uGroundCold: { value: cold },
     uGroundLife: { value: life },
-    uGroundTint: { value: new Vector3(...(spec.key === 'mars' ? [0.5, 0.68, 0.92] : [1, 1, 1])) },
+    uGroundTint: { value: new Vector3(...(spec.key === 'mars' ? [0.46, 0.98, 1.4] : [1, 1, 1])) },
     uLifeTint: { value: new Vector3(...(spec.groundLife?.tint ?? [0.1, 0.2, 0.07])) },
   };
 }
@@ -231,7 +231,9 @@ export const GROUND_PHOTO_GLSL = /* glsl */ `
     float w[8];
     w[0] = uGroundKind.x;
     w[1] = uGroundKind.y * (0.5 + 0.9 * patchA);
-    w[2] = uGroundKind.y * (1.25 * smoothstep(0.55, 0.9, patchB) + smoothstep(0.05, 0.15, steep));
+    w[2] = uGroundKind.y * (1.25 * smoothstep(0.55, 0.9, patchB) + smoothstep(0.05, 0.15, steep))
+      // Impacts leave their rubble in patches over the dust.
+      + uGroundKind.x * (0.5 + 0.42 * smoothstep(0.4, 0.85, patchB));
     w[3] = 3.5 * smoothstep(0.12, 0.26, steep);
     w[4] = (uGroundKind.z * (1.45 - patchA) * bare + (uSeaLevelKm > 0.0 ? 3.4 * bare * smoothstep(0.008, 0.002, shoreKm) : 0.0)) * flatness;
     w[5] = 2.6 * gGrown * (0.45 + 0.55 * patchB) * (1.0 - smoothstep(0.16, 0.32, steep));
@@ -246,6 +248,8 @@ export const GROUND_PHOTO_GLSL = /* glsl */ `
     }
     if (wa <= 0.0) return;
 
+    // Dust and rubble that no weather has touched and nothing has grown on.
+    bool airless = uGroundKind.x > 0.25;
     vec3 tone, slope;
     vec2 s;
     float height;
@@ -282,7 +286,7 @@ export const GROUND_PHOTO_GLSL = /* glsl */ `
       vec2 sB;
       float hB;
       photoAt(b, q.xy, qx.xy, qy.xy, toneB, sB, hB);
-      float f = clamp((t - 0.5) * 5.0 + 0.5 + (hB - height) * 0.5, 0.0, 1.0);
+      float f = clamp((t - 0.5) * 5.0 + 0.5 + (hB - height) * (airless && a + b == 2 ? 3.0 : 0.5), 0.0, 1.0);
       tone = mix(tone, toneB, f);
       slope = mix(slope, vec3(sB, 0.0), f);
     }
@@ -290,7 +294,9 @@ export const GROUND_PHOTO_GLSL = /* glsl */ `
     // Its light and dark in full and its colour in part: the world has its own.
     float light = dot(tone, vec3(0.3, 0.5, 0.2));
     gFissure = 1.0 - smoothstep(0.3, 0.72, light);
-    tone = clamp(mix(vec3(light), tone, 0.55), 0.15, 2.4);
+    tone = clamp(mix(vec3(light), tone, airless ? 0.08 : uGroundLife > 0.0 ? 0.55 : 0.25), 0.15, 2.4);
+    // Dust with no air over it lies in hard light, every grain with its shadow.
+    if (airless && a + b == 2) tone = pow(tone, vec3(1.6));
     if (a == 6) {
       // Snow has little light and dark of its own, and is the brightest ground
       // there is.
@@ -299,7 +305,7 @@ export const GROUND_PHOTO_GLSL = /* glsl */ `
     // Leaves underfoot are greener and lighter than the same land from orbit,
     // where the shade between them is averaged in.
     if (a == 5) albedo = mix(albedo, vec3(0.10, 0.15, 0.045), 0.55 * cover * uGroundLife * step(0.5, uHasColourMap));
-    albedo *= mix(vec3(1.0), tone * uGroundTint, cover);
+    albedo *= mix(vec3(1.0), tone, cover);
     vec3 lean = transpose(uMapBasis) * slope;
     lean -= normal * dot(lean, normal);
     // A sun on the horizon would throw every pebble into black and white.

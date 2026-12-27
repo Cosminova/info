@@ -372,7 +372,6 @@ export class TerrainCache {
       !(uniforms.uSeaLevelKm.value > 0) &&
       !(uniforms.uHasOcean?.value > 0.5) &&
       !(uniforms.uFractureDepth?.value > 0.001) &&
-      !(uniforms.uFloodCoverage?.value > 0.001) &&
       !((uniforms.uBanding?.value ?? 0) > 0.001);
   }
 

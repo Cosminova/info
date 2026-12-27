@@ -78,18 +78,24 @@ export function createVolumeClouds(surface, radius, baseKm, thicknessKm) {
         float t=mix(.74,.26,uCloudCover);
         return smoothstep(t-.06,t+.08,v);
       }
-      float density(vec3 p,float weather){
+      // Heaped up where the weather is thick and flat underneath, where the
+      // rising air reaches the height at which its water condenses.
+      float density(vec3 p,float weather,bool fine){
         float h=(length(p)-uCloudBase)/(uCloudTop-uCloudBase);
-        if(h<=0.0||h>=1.0)return 0.0;
+        if(h<=0.0||h>=1.0||weather<.002)return 0.0;
         float footprint=length(p-uCameraLocal)/max(uPixelsPerRadian,1.0);
         float billow=.55;
         if(footprint<2.0){
-          billow=noise3(p*.23+uCloudSeed)*.7+noise3(p*.61+19.0)*.3;
-          billow=mix(billow,.55,smoothstep(.2,2.0,footprint));
+          float heaps=noise3(p*.23+uCloudSeed)*.6+noise3(p*.61+19.0)*.28;
+          float curls=.06;
+          if(fine&&footprint<.35)curls=mix(noise3(p*1.9-7.0)*.12,.06,smoothstep(.08,.35,footprint));
+          billow=mix(heaps+curls,.55,smoothstep(.2,2.0,footprint));
         }
-        float shape=smoothstep(0.0,.18,h)*(1.0-smoothstep(.55,1.0,h));
-        return weather*shape*smoothstep(.22,.65,billow)*(.35+.4*weather*weather);
+        float top=mix(.32,1.0,smoothstep(.1,.95,weather));
+        float shape=smoothstep(0.0,.07,h)*(1.0-smoothstep(top*.55,top,h));
+        return weather*shape*smoothstep(.33,.6,billow+(weather-.6)*.3-h*.08)*(.45+.55*weather);
       }
+      float lobe(float mu,float g){return (1.0-g*g)/pow(1.0+g*g-2.0*g*mu,1.5);}
       void main(){
         vec3 eye=uCameraLocal,ray=normalize(vLocal-eye);
         vec2 outer=span(eye,ray,uCloudTop);if(outer.y<=0.0)discard;
@@ -103,24 +109,40 @@ export function createVolumeClouds(surface, radius, baseKm, thicknessKm) {
         // Cap grazing distance; no long march through the hollow globe.
         end=min(end,start+180.0);
         float footprint=(start+end)*.5/max(uPixelsPerRadian,1.0);
-        // The weather column is shared by the short ray segment. Four samples
-        // suffice once its vertical structure is below a pixel; opacity remains
-        // corrected by the actual step length rather than the sample count.
-        float steps=footprint>4.0?4.0:8.0;
-        float weather=cloudWeather(normalize(eye+ray*((start+end)*.5)),footprint/uRadius);
-        if(weather<.002)discard;
+        // Weather is broad, so along the ray it is worked out in three places and
+        // eased between; one place for all of it drew a deck as a flat smear.
+        // Once the vertical structure is below a pixel one place is enough.
+        bool close=footprint<4.0;
+        float w1=cloudWeather(normalize(eye+ray*((start+end)*.5)),footprint/uRadius),w0=w1,w2=w1;
+        if(close){
+          w0=cloudWeather(normalize(eye+ray*mix(start,end,.08)),footprint/uRadius);
+          w2=cloudWeather(normalize(eye+ray*mix(start,end,.92)),footprint/uRadius);
+        }
+        if(max(w0,max(w1,w2))<.002)discard;
+        float steps=close?14.0:4.0;
+        // Each pixel starts a different part of a step in, or the steps show as shells.
+        float offset=close?fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715)))):.5;
         float stepKm=(end-start)/steps,trans=1.0,first=end;
+        float mu=dot(ray,uSunDir);
+        // Droplets throw light forward: the bright rim of a cloud before the sun.
+        float phase=mix(1.0,.55*lobe(mu,.62)+.45*lobe(mu,-.18),.42);
+        phase=min(phase,2.4);
         vec3 sum=vec3(0.0);
-        for(int i=0;i<8;i++){
+        for(int i=0;i<14;i++){
           if(float(i)>=steps)break;
-          float t=start+(float(i)+.5)*stepKm;vec3 p=eye+ray*t;
-          float den=density(p,weather);if(den<.002)continue;
+          float f=(float(i)+offset)/steps,t=mix(start,end,f);vec3 p=eye+ray*t;
+          float weather=f<.5?mix(w0,w1,f*2.0):mix(w1,w2,f*2.0-1.0);
+          float den=density(p,weather,true);if(den<.002)continue;
           first=min(first,t);
-          float shadow=exp(-density(p+uSunDir*1.2,weather)*2.4);
+          float deep=density(p+uSunDir*.35,weather,false)*.5+density(p+uSunDir*1.1,weather,false)*1.1;
+          if(close)deep+=density(p+uSunDir*2.4,weather,false)*1.5;
+          // Straight through, and what has been handed on from drop to drop,
+          // which goes much further in.
+          float shadow=max(exp(-deep*2.6),.42*exp(-deep*.55));
+          float h=clamp((length(p)-uCloudBase)/(uCloudTop-uCloudBase),0.0,1.0);
           float sun=smoothstep(-.06,.06,dot(normalize(p),uSunDir));
-          float forward=pow(max(dot(ray,uSunDir),0.0),12.0);
-          vec3 lit=uCloudTint*uSunColour*uSunIntensity*(.035+sun*(.18+shadow*(.55+forward*.18)));
-          float a=1.0-exp(-den*stepKm*.85);sum+=trans*a*lit;trans*=1.0-a;
+          vec3 lit=uCloudTint*uSunColour*uSunIntensity*(.02+sun*(shadow*.68*phase+mix(.07,.2,h)));
+          float a=1.0-exp(-den*stepKm*1.9);sum+=trans*a*lit;trans*=1.0-a;
           if(trans<.015)break;
         }
         if(trans>.998)discard;

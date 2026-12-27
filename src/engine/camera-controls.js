@@ -8,6 +8,16 @@ const smoothstep = (lo, hi, v) => {
   return t * t * (3 - 2 * t);
 };
 
+/** How many times faster five seconds of holding a direction makes a walk. */
+const WALK_BUILDUP = 12;
+/** How quickly a walker picks up speed and loses it, per second, and what counts as standing still. */
+const WALK_START = 6;
+const WALK_STOP = 8;
+const WALK_STILL_KM = 0.00005;
+/** Above a run the eye rides higher, in seconds of travel, so the ground flows by instead of flickering past. */
+const WALK_HOVER_FROM_KM = 0.012;
+const WALK_HOVER_SECONDS = 0.05;
+
 /** The least a walker's eye ever stands off the drawn ground: 60 cm. */
 const WALK_CLEARANCE_KM = 0.0006;
 const LIFT_SETTLE_PER_SECOND = 4;
@@ -200,7 +210,8 @@ export class OrbitApproachControls {
     this.walkGroundKm = 0;
     this.walkEyeKm = 0.0017;
     /** km/s at the first step; Shift is five times this, and holding a key builds up to five times more. */
-    this.walkSpeed = 0.012;
+    this.walkSpeed = 0.005;
+    this._walkGlide = new Vector3();
     /** km/s over the ground this frame, for whoever has to keep the ground ahead of it. */
     this.walkVelocity = 0;
     this._walkFrameInverse = new Quaternion();
@@ -645,6 +656,7 @@ export class OrbitApproachControls {
     up.normalize();
     this.walkGroundEpoch = (this.walkGroundEpoch ?? 0) + 1;
     this._walkHeight = createWalkHeight();
+    this._walkGlide.set(0, 0, 0);
     this._walkCameraHeight = NaN;
     this._walkLift = 0;
     const heading = this.walkHeadingLocal.copy(this._forward);
@@ -1378,9 +1390,8 @@ export class OrbitApproachControls {
     // Coming down, the keys only cut the descent short.
     if (this._descent) this._stepDescent(dt, Boolean(thrust || strafe || rise));
     if (this._descent) return this._walkView();
-    // Holding a direction builds up over five seconds from a walk to sixty
-    // times that, so a short tap still places you precisely and a long press
-    // crosses a continent.
+    // Holding a direction builds up over five seconds, so a short tap still
+    // places you precisely and a long press covers real ground.
     this._walkBoost = thrust || strafe ? Math.min((this._walkBoost ?? 0) + dt * 0.2, 1) : 0;
     this.walkVelocity = 0;
 
@@ -1391,26 +1402,27 @@ export class OrbitApproachControls {
     if (rise) {
       this.walkEyeKm = clamp(this.walkEyeKm * Math.exp(rise * dt * 1.4) + rise * dt * 0.002, 0.0017, 40);
     }
-    if (thrust || strafe) {
+    // Where you are going and how fast, eased, so setting off, turning and
+    // stopping are all one glide rather than a switch being thrown.
+    const boost = 1 + (WALK_BUILDUP - 1) * this._walkBoost ** 1.7;
+    // Faster with height, so a hover over the plains is not a crawl.
+    const wanted = this.walkSpeed * (this.flySpeed / 0.55) * run * boost * Math.max(1, this.walkEyeKm / 0.0017) ** 0.6;
+    const move = this._walkMove.copy(headingL).multiplyScalar(thrust).addScaledVector(rightL, strafe);
+    if (move.lengthSq() > 1) move.normalize();
+    const glide = this._walkGlide;
+    glide.addScaledVector(upL, -glide.dot(upL));
+    glide.lerp(move.multiplyScalar(wanted), 1 - Math.exp(-(thrust || strafe ? WALK_START : WALK_STOP) * dt));
+    if (!thrust && !strafe && glide.lengthSq() < WALK_STILL_KM ** 2) glide.set(0, 0, 0);
+    const speed = glide.length();
+    if (speed > 0) {
       const radiusKm = Math.max(this.targetRadius + this.walkGroundKm, 1e-6);
-      // Faster with height, so a hover over the plains is not a crawl.
-      const boost = 1 + 59 * this._walkBoost ** 2.5;
-      const desiredSpeed = this.walkSpeed * (this.flySpeed / 0.55) * run * boost * Math.max(1, this.walkEyeKm / 0.0017) ** 0.6;
-      // On foot, never accelerate to kilometres/second. Higher flight retains
-      // its altitude-dependent speed; the collision guard still verifies steps.
-      const speed = Math.min(desiredSpeed, Math.max(0.006, this.walkEyeKm * 4) * (run > 1 ? 3 : 1));
       this.walkVelocity = speed;
-      const step = (speed * dt) / radiusKm;
-      const move = this._walkMove.copy(headingL).multiplyScalar(thrust).addScaledVector(rightL, strafe);
-      if (move.lengthSq() > 1) move.normalize();
-      const candidate = upL.clone().addScaledVector(move, step).normalize();
+      const candidate = upL.clone().addScaledVector(glide, dt / radiusKm).normalize();
       const floor = this.walkGroundAt ? this.walkGroundAt(candidate) : this.walkGroundKm;
+      // Without a measurement there: remain on verified ground until it comes.
       if (Number.isFinite(floor)) {
         upL.copy(candidate);
         this.walkGroundKm = Math.max(this.walkGroundKm, floor);
-      } else {
-        // GPU collision data has not arrived: remain on verified ground.
-        this.walkVelocity = 0;
       }
       headingL.addScaledVector(upL, -headingL.dot(upL)).normalize();
     }
@@ -1419,7 +1431,7 @@ export class OrbitApproachControls {
 
   /** The eye and view direction for where the walker is standing now. */
   _walkView(dt = 0) {
-    this._walkCameraHeight = smoothWalkHeight((this._walkHeight ??= createWalkHeight()), this.walkGroundKm, this.walkEyeKm, dt);
+    this._walkCameraHeight = smoothWalkHeight((this._walkHeight ??= createWalkHeight()), this.walkGroundKm, this.walkEyeKm + Math.max(this.walkVelocity - WALK_HOVER_FROM_KM, 0) * WALK_HOVER_SECONDS, dt);
     // Whatever the smoothing asks for, the eye stays clear of the slope beside
     // you as well as the ground under you.
     const beside = this.walkGroundAround?.(this.walkLocal);

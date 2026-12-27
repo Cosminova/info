@@ -47,9 +47,24 @@ export const WAVES_GLSL = /* glsl */ `
  * size of a pixel, two sizes at a time, so there is always something to see move.
  */
 export const LAVA_GLSL = /* glsl */ `
-  float lavaRafts(vec3 q, vec3 flow, float time, int fineness, out float ropes) {
+  float lavaGlow(vec4 wide, float fine) {
+    float crack = 1.0 - smoothstep(0.0, 0.17, abs(fine));
+    float open = smoothstep(0.1, 0.55, wide.x + fine * 0.35);
+    return max(crack * (0.45 + 0.55 * smoothstep(-0.4, 0.2, wide.x)), open);
+  }
+
+  float lavaRafts(vec3 q, vec3 flow, float time, int fineness, bool small, out float ropes) {
     float result = 0.0;
     ropes = 0.0;
+    if (small) {
+      // Over so little of the world the flow is the same everywhere, so nothing
+      // is ever stretched and one copy will do. The rafts outrun the melt under
+      // them, and that is what makes them break and close.
+      float gone = time * 0.0825;
+      vec4 wide = noised((q - flow * gone * 0.45) * 0.55 + 19.7);
+      ropes = fbmd((q - flow * gone) * 1.7 + wide.yzw * 0.35, fineness, 2.17, 0.56).x;
+      return lavaGlow(wide, ropes);
+    }
     // Two copies half a cycle apart, each carried along and then faded out
     // before it is stretched too far.
     for (int k = 0; k < 2; k++) {
@@ -57,12 +72,11 @@ export const LAVA_GLSL = /* glsl */ `
       float age = fract(turn);
       float weight = 1.0 - abs(age * 2.0 - 1.0);
       vec3 at = q - flow * (age - 0.5) * 1.5 + floor(turn) * 7.31 + float(k) * 19.7;
-      vec4 wide = fbmd(at * 0.55, 2, 2.1, 0.5);
-      vec4 fine = fbmd(at * 1.7 + wide.yzw * 0.35, fineness, 2.17, 0.56);
-      float crack = 1.0 - smoothstep(0.0, 0.17, abs(fine.x));
-      float open = smoothstep(0.1, 0.55, wide.x + fine.x * 0.35);
-      result += weight * max(crack * (0.45 + 0.55 * smoothstep(-0.4, 0.2, wide.x)), open);
-      ropes += weight * fine.x;
+      if (weight < 0.03) continue;
+      vec4 wide = noised(at * 0.55);
+      float fine = fbmd(at * 1.7 + wide.yzw * 0.35, fineness, 2.17, 0.56).x;
+      result += weight * lavaGlow(wide, fine);
+      ropes += weight * fine;
     }
     return result;
   }
@@ -72,7 +86,7 @@ export const LAVA_GLSL = /* glsl */ `
     // Underfoot the rafts stop at a stride or two across.
     float level = max(log2(max(footprintM, 0.004) * 60.0) / 3.0, 0.8);
     float base = floor(level);
-    float mixed = smoothstep(0.25, 0.75, level - base);
+    float mixed = smoothstep(0.4, 0.6, level - base);
     vec3 slow = normalize(cross(dir, vec3(0.31, 0.83, 0.47)));
     float glow = 0.0;
     ropes = 0.0;
@@ -80,11 +94,11 @@ export const LAVA_GLSL = /* glsl */ `
       float share = i == 0 ? 1.0 - mixed : mixed;
       if (share <= 0.001) continue;
       float size = exp2((base + float(i)) * 3.0);
-      // A direction in single float is good to half a metre; under that, count
-      // from the camera.
-      vec3 q = size > 60.0 ? dir * (uRadius * 1000.0 / size) : metres / size;
+      // A direction in single float is good to a metre or two, and drawn finer
+      // than some hundreds of those it comes out in stripes: count from the camera.
+      vec3 q = size > uRadius * 0.03 ? dir * (uRadius * 1000.0 / size) : metres / size;
       float r;
-      glow += share * lavaRafts(q, slow, time * (0.7 + 0.12 * float(i)), size < 100.0 ? 5 : 3, r);
+      glow += share * lavaRafts(q, slow, time * (0.7 + 0.12 * float(i)), size < 100.0 ? 4 : 3, size < uRadius * 0.5, r);
       ropes += share * r;
     }
     return clamp(glow, 0.0, 1.0);

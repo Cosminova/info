@@ -50,11 +50,14 @@ import { SHADOW_GLSL } from './shadow-glsl.js';
 import { GROUND_DETAIL_GLSL, groundTextureUniforms } from './ground-detail-glsl.js';
 import { CRATER_DETAIL_MARGIN, CRATER_LACUNARITY, TERRAIN_GLSL } from './terrain-glsl.js';
 import { CACHE_GLSL, TerrainCache } from './terrain-cache.js';
+import { HIDDEN_GROUND_GLSL, HiddenGround } from './hidden-ground.js';
 import { PatchHeights } from './patch-heights.js';
 import { platform } from './platform.js';
 
 /** Patch budget for a body that does not ask for its own. */
 const DEFAULT_MAX_PATCHES = 2400;
+// Height, in radii, under which ground hidden behind ground is looked for first.
+const HIDDEN_GROUND_RADII = 0.03;
 
 /** Height above the ground under which the land's own distance sets its haze. */
 const LOW_HAZE_KM = 8;
@@ -1387,6 +1390,8 @@ uniform float uWaveTime;
    * blocks, which is computed here because it falls out of the same crater walk.
    */
   float gFloodFill;
+  // Under open lava.
+  bool gDrowned = false;
   // How far this point stands proud of the ground round it, as a slope.
   float gStanding = 0.0;
   ${CLOUD_SHADOW_GLSL}
@@ -1424,7 +1429,7 @@ uniform float uWaveTime;
     }
     terrain = vec4(h, relief.x * uCacheE + relief.y * uCacheN);
     marks = relief.zw;
-    if (uTerrainShadows > 0.5) shadow = cacheShadow(g, dir, h, relief.xy, level);
+    if (uTerrainShadows > 0.5 && !gDrowned) shadow = cacheShadow(g, dir, h, relief.xy, level);
     gStanding = cacheStanding(g, level) * weight;
     return weight;
   }
@@ -1524,10 +1529,16 @@ uniform float uWaveTime;
     return normalize((dir - tangential) / uAxisScale);
   }
 
+  uniform float uGroundNear;
   ${GROUND_PHOTO_GLSL}
+  ${HIDDEN_GROUND_GLSL}
 
   void main() {
     #include <logdepthbuf_fragment>
+    if (hiddenGround(vRel)) {
+      gl_FragColor = vec4(0.0);
+      return;
+    }
 
     vec3 dir = normalize(vDir);
     vec2 uv = dirToUv(dir);
@@ -1549,6 +1560,26 @@ uniform float uWaveTime;
     // sides: the long one alone blurs the ground, the short one aliases it.
     float footprint = (length(vRel) / uRadius) / uPixelsPerRadian * sqrt(footprintScale);
     float smoothest = ${SMOOTH_SHADE_KM.toFixed(5)} / uRadius * uPhotoReady * min(dot(uGroundKind, vec4(4.0)), 1.0);
+    // Lava covers whatever lies under it, so where a melt sea is wide open the
+    // ground beneath is not worked out at all, nor the shadows on it.
+    float crust = 0.0;
+    float openMelt = 0.0;
+    if (uMolten.x > 0.001 && uBanding < 0.001) {
+      vec3 hp = dir * uPaletteFreq * 5.0 + uSurfaceSeed;
+      int fineness = int(clamp(log2(0.35 / max(pixelAngle * uPaletteFreq * 5.0, 1e-8)), 2.0, 5.0));
+      // The whole field stirs: slow enough that a pool stays where it was.
+      vec3 stir = fbmd(dir * uPaletteFreq * 2.0 + vec3(0.0, uWaveTime * 0.02, uSurfaceSeed), 2, 2.1, 0.5).yzw;
+      crust = fbmd(hp + stir * 0.05, fineness, 2.2, 0.55).x;
+      if (uMolten.z > 0.5) {
+        // Rafts of dark crust, breaking up and thinning out toward the point
+        // where the star stands overhead.
+        float under = smoothstep(0.35, 0.98, dot(dir, uSunDir));
+        float open = smoothstep(0.0, 0.16, crust - 0.3 + under * 0.62);
+        float leads = under * (1.0 - smoothstep(0.0, 0.045, abs(crust)));
+        openMelt = max(open * (0.35 + 0.65 * under), leads * 0.8);
+      }
+    }
+    gDrowned = openMelt > 0.5 && uMolten.x > 0.46 && uSeaLevelKm <= 0.0;
     vec3 normal = surfaceNormal(
       dir, max(pixelAngle, smoothest), max(footprint, smoothest), craterShadow, craterMarks, fractureDepth, groundKm);
     if (uTestWorld > 0.5 && uCacheOn < 0.5) {
@@ -1619,7 +1650,7 @@ uniform float uWaveTime;
     // never resolved instead of dissolving into a smooth grey wash.
     // The test-world biome replaces this colour below; avoid evaluating two
     // complete planetary materials for every ground pixel.
-    vec3 albedo = (uTestWorld > .5 ? vec3(0.0) : uHasColourMap > 0.5 ? sampleColourMap(dir, uv) : proceduralAlbedo(dir, pixelAngle))
+    vec3 albedo = (uTestWorld > .5 || gDrowned ? vec3(0.03) : uHasColourMap > 0.5 ? sampleColourMap(dir, uv) : proceduralAlbedo(dir, pixelAngle))
       * uAlbedoBoost;
     if (uOwnTexture > 0.0 && uHasColourMap > 0.5) {
       // Magnified past its texels a photograph is smudges, so close in only
@@ -1711,7 +1742,7 @@ uniform float uWaveTime;
       albedo = mix(albedo, mix(shelf, uSeaDeep, deep), wet);
     }
 
-    if (photo > 0.01) {
+    if (photo > 0.01 && !gDrowned) {
       if (uTestWorld > 0.5) gGrown = max(testRegion(dir, 1), testRegion(dir, 6));
       else if (uHasColourMap > 0.5) {
         // On a mapped world, where the map is green.
@@ -1725,6 +1756,17 @@ uniform float uWaveTime;
       float lie = max(terrainSteep, cliffy);
       facet = normalize(mix(normal, facet, cliffy));
       groundPhotos(dir, (uCameraRel + vRel) * 1000.0, vHeight * 1000.0, lie, -depthKm, facet, photo, albedo, normal);
+    }
+
+    // The colour someone standing there sees, out to the horizon.
+    albedo *= mix(vec3(1.0), uGroundTint, uGroundNear);
+
+    if (uHasOcean > 0.5) {
+      // The map's sea has the air's own blue in it, which the sky pass adds
+      // again. Open water by itself is nearly black; shallows keep their green.
+      float open = wrapTexture(uOceanMap, uv).r;
+      float shallow = smoothstep(0.02, 0.12, albedo.g - albedo.b * 0.55);
+      albedo = mix(albedo, vec3(0.006, 0.020, 0.046), open * mix(0.82, 0.35, shallow));
     }
 
     // Apply grain and crevice contrast AFTER broad geological colour mixing.
@@ -1877,7 +1919,7 @@ uniform float uWaveTime;
         float texel = 6.2831853 / float(textureSize(uCloudMap, 0).x);
         float torn = smoothstep(1.2, 0.2, pixelAngle / texel);
         if (torn > 0.0) map *= 1.0 + torn * (fbmd(dir * 900.0, 5, 2.1, 0.6).x * 1.1 - 0.05);
-        overcast = smoothstep(0.1, 0.78, map) * high;
+        overcast = smoothstep(0.05, 0.56, map) * high;
         vec3 toSun = uSunDir - dir * dot(uSunDir, dir);
         vec2 thrown = vec2(dot(toSun, normalize(cross(vec3(0.0, 1.0, 0.0), dir))), toSun.y) * 0.0016;
         float shadow = smoothstep(0.15, 0.85, wrapTexture(uCloudMap, uv + thrown).r) * high;
@@ -1919,12 +1961,14 @@ uniform float uWaveTime;
           * sunIn * 0.42 * day * step(0.0001, uAtmosphereDensity);
         // Light through the thin top of a wave comes out green.
         float thin = smoothstep(0.9, 3.4, sea.x) * (0.35 + 0.65 * pow(clamp(dot(view, -uSunDir) * 0.5 + 0.5, 0.0, 1.0), 2.0));
-        vec3 body = colour * (0.8 + 0.35 * clamp(dot(waveNormal, uSunDir) - dot(dir, uSunDir), -0.6, 0.8))
+        vec3 seen = uHasOcean > 0.5
+          ? mix(colour, vec3(0.010, 0.032, 0.046) * sunIn * day, uGroundNear * 0.85) : colour;
+        vec3 body = seen * (0.8 + 0.35 * clamp(dot(waveNormal, uSunDir) - dot(dir, uSunDir), -0.6, 0.8))
           + uSeaShallow * sunIn * thin * 0.16 * day;
         colour = mix(colour, mix(body, skyHere, clamp(mirror, 0.0, 0.92)), waveVis);
         // White water where the crests are steepest and the wind is up.
         float broken = fbmd(vec3(at / 1.7 - uWaveTime * 0.2, uWaveTime * 0.15), 5, 2.4, 0.68).x;
-        crestFoam = smoothstep(2.75, 3.7, sea.x + gust * 1.2 + broken * 0.7) * smoothstep(0.05, 0.4, broken) * 0.8;
+        crestFoam = smoothstep(3.35, 4.1, sea.x + gust * 1.3 + broken * 0.8) * smoothstep(0.12, 0.45, broken) * 0.75;
         if (uSeaLevelKm > 0.0) {
           // Breakers: lines of foam running up the shallows and spreading thin.
           float deepM = max(depthKm * 1000.0, 0.0);
@@ -2078,20 +2122,8 @@ uniform float uWaveTime;
     if (uMolten.x > 0.001 && uBanding < 0.001) {
       // Lava standing in the seams, crusted over in places, and on a world that
       // never turns a sea of it under the star.
-      vec3 hp = dir * uPaletteFreq * 5.0 + uSurfaceSeed;
-      int fineness = int(clamp(log2(0.35 / max(pixelAngle * uPaletteFreq * 5.0, 1e-8)), 2.0, 6.0));
-      // The whole field stirs: slow enough that a pool stays where it was.
-      vec3 stir = fbmd(dir * uPaletteFreq * 2.0 + vec3(0.0, uWaveTime * 0.02, uSurfaceSeed), 2, 2.1, 0.5).yzw;
-      float crust = fbmd(hp + stir * 0.05, fineness, 2.2, 0.55).x;
       float hot = gSeam * clamp(0.75 + crust * 0.9, 0.0, 1.0);
-      if (uMolten.z > 0.5) {
-        // Rafts of dark crust, breaking up and thinning out toward the point
-        // where the star stands overhead.
-        float under = smoothstep(0.35, 0.98, dot(dir, uSunDir));
-        float open = smoothstep(0.0, 0.16, crust - 0.3 + under * 0.62);
-        float leads = under * (1.0 - smoothstep(0.0, 0.045, abs(crust)));
-        hot = max(hot * smoothstep(-0.3, 0.4, dot(dir, uSunDir)), max(open * (0.35 + 0.65 * under), leads * 0.8));
-      }
+      if (uMolten.z > 0.5) hot = max(hot * smoothstep(-0.3, 0.4, dot(dir, uSunDir)), openMelt);
       hot = clamp(hot, 0.0, 1.0);
       float melt = smoothstep(0.16, 0.5, hot) * (1.0 - wet);
       // Round the edge of a flow the ground has skinned over and shows its heat
@@ -2102,7 +2134,7 @@ uniform float uWaveTime;
       colour += lavaColour(cracked) * cracked * power * 1.4;
       if (melt > 0.002) {
         float ropes;
-        float bare = lavaSurface(dir, uDetailFrac + (uCameraRel + vRel) * 1000.0, footprintM, uWaveTime, ropes);
+        float bare = lavaSurface(dir, uDetailFrac + (uCameraRel + vRel) * 1000.0, footprintM * pow(footprintScale, 0.4), uWaveTime, ropes);
         bare = clamp(bare * (0.5 + 0.55 * hot) * (0.8 + 0.8 * ropes), 0.0, 1.0);
         // Cooled crust: near black, with a sheen where it has wrinkled.
         vec3 skin = vec3(0.028, 0.024, 0.024) * (0.7 + 0.9 * ropes) * (sunlight * lit + 0.12) * uSunIntensity;
@@ -2777,6 +2809,7 @@ export class Planet {
         uMorphOverride: { value: -1 },
         uMorphLevel: { value: -1 },
         uSkirtScale: { value: 1 },
+        uGroundNear: { value: 0 },
         uDemLodBias: { value: 0 },
         uPixelsPerRadian: { value: 1000 },
         uSunDir: { value: new Vector3(1, 0, 0) },
@@ -2990,7 +3023,19 @@ export class Planet {
       viewRotation.setFromMatrix4(modelView);
       this.terrainCache?.update(_renderer, eye, this.groundUnderKm ?? 0);
       this.patchHeights.flush(_renderer);
+      // Seen from low down, two neighbouring patches can miss each other by a
+      // whole quad's height and leave a slit of sky, so the curtains hang deeper.
+      const low = clamp((HIDDEN_GROUND_RADII - (eye.length() / this.radius - 1)) / (HIDDEN_GROUND_RADII * 0.6), 0, 1);
+      this.material.uniforms.uSkirtScale.value = 1 + low * 3;
+      const above = eye.length() - this.radius - (this.groundUnderKm ?? 0);
+      this.material.uniforms.uGroundNear.value = 1 - clamp((above - 2) / 60, 0, 1);
+      // Only near the ground does land stand in front of land.
+      this.hiddenGround.update(_renderer, camera, this.mesh.matrixWorld,
+        eye.length() - this.radius < this.radius * HIDDEN_GROUND_RADII);
     };
+    this.hiddenGround = new HiddenGround({
+      geometry: this.sphere.geometry, uniforms: this.material.uniforms, vertexShader: VERTEX,
+    });
     if (TerrainCache.suits(spec, this.material.uniforms)) {
       this.terrainCache = new TerrainCache({
         uniforms: this.material.uniforms,

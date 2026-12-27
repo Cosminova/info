@@ -1518,7 +1518,9 @@ export function createExplorerUI(config) {
     if (prefs.get('hud')) {
       hud.set('target', resolved?.name ?? state.target);
       hud.set('distance', formatDistance(Math.max(controls.altitudeKm, 0)));
-      hud.set('velocity', velocity > 1e5 ? `${(velocity / 299792.458).toFixed(2)} c` : `${velocity.toFixed(velocity < 10 ? 2 : 0)} km/s`);
+      // On foot it is the ground going by that counts, not the world carrying you round.
+      if (controls.mode === 'walk') hud.set('velocity', controls.walkVelocity < 0.1 ? `${(controls.walkVelocity * 1000).toFixed(controls.walkVelocity < 0.01 ? 1 : 0)} m/s` : `${controls.walkVelocity.toFixed(2)} km/s`);
+      else hud.set('velocity', velocity > 1e5 ? `${(velocity / 299792.458).toFixed(2)} c` : `${velocity.toFixed(velocity < 10 ? 2 : 0)} km/s`);
       hud.set('kind', described?.className ?? '');
       // AU is the readable unit across the solar system and nowhere else, so it
       // is bounded at both ends and formatDistance takes over outside them —

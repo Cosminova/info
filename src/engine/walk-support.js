@@ -14,7 +14,7 @@ import { Vector3, Ray } from 'three';
 const NEAR_SIDE = 8;
 const NEAR_LEAST_KM = 0.0012;
 // Reaches as far as the walker can get before the next grid arrives.
-const NEAR_SECONDS = 0.18;
+const NEAR_SECONDS = 0.4;
 // Up to this spacing the highest corner of a cell stands for all of it.
 const NEAR_STRICT_KM = 0.003;
 
@@ -54,8 +54,11 @@ export class WalkSupport {
     }, () => {});
   }
 
-  /** Height of the land itself at `dir`, or null where it has not been measured. */
-  nearFloor(dir) {
+  /**
+   * Height of the land itself at `dir`, or null where it has not been measured.
+   * `even` runs smoothly from point to point, for something to walk on.
+   */
+  nearFloor(dir, even = false) {
     const { near } = this;
     if (!near) return null;
     const offset = dir.clone().sub(near.centre);
@@ -66,7 +69,7 @@ export class WalkSupport {
     if (ix < 0 || iy < 0 || ix >= NEAR_SIDE - 1 || iy >= NEAR_SIDE - 1) return null;
     const at = iy * NEAR_SIDE + ix;
     const [a, b, c, d] = [0, 1, NEAR_SIDE, NEAR_SIDE + 1].map((k) => near.heights[at + k]);
-    if (near.step * this.planet.radius <= NEAR_STRICT_KM) return Math.max(a, b, c, d);
+    if (!even && near.step * this.planet.radius <= NEAR_STRICT_KM) return Math.max(a, b, c, d);
     const fx = x - ix;
     const fy = y - iy;
     return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy;
@@ -143,6 +146,15 @@ export class WalkSupport {
       if (h !== null && (top === null || h > top)) top = h;
     }
     return top;
+  }
+
+  /**
+   * Somewhere to put a foot: the drawn ground where that has been read back,
+   * and until it has, the land as measured all round, which reaches as far as
+   * the walker can get in the meantime. So a slow readback is not a stumble.
+   */
+  footing(dir) {
+    return this.floor(dir) ?? this.nearFloor(dir, true);
   }
 
   floor(dir, bootstrap = false) {
