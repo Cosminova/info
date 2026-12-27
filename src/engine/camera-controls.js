@@ -10,6 +10,7 @@ const smoothstep = (lo, hi, v) => {
 
 /** The least a walker's eye ever stands off the drawn ground: 60 cm. */
 const WALK_CLEARANCE_KM = 0.0006;
+const LIFT_SETTLE_PER_SECOND = 4;
 
 /**
  * Touch gesture thresholds.
@@ -637,6 +638,7 @@ export class OrbitApproachControls {
     this.walkGroundEpoch = (this.walkGroundEpoch ?? 0) + 1;
     this._walkHeight = createWalkHeight();
     this._walkCameraHeight = NaN;
+    this._walkLift = 0;
     const heading = this.walkHeadingLocal.copy(this._forward);
     const along = heading.dot(up);
     heading.addScaledVector(up, -along);
@@ -1349,7 +1351,19 @@ export class OrbitApproachControls {
     // Whatever the smoothing asks for, the eye stays clear of the slope beside
     // you as well as the ground under you.
     const beside = this.walkGroundAround?.(this.walkLocal);
-    if (Number.isFinite(beside)) this._walkCameraHeight = Math.max(this._walkCameraHeight, beside + WALK_CLEARANCE_KM);
+    // And clear of the land as measured, where the ground drawn cuts across it.
+    const land = this.walkLandAt?.(this.walkLocal);
+    const least = Math.max(
+      Number.isFinite(beside) ? beside + WALK_CLEARANCE_KM : -Infinity,
+      Number.isFinite(land) ? land + WALK_CLEARANCE_KM : -Infinity,
+    );
+    // Up at once, but down gently, so clearing a ledge is not a bob.
+    this._walkLift = Math.max(
+      least - this._walkCameraHeight,
+      (this._walkLift ?? 0) * Math.exp(-LIFT_SETTLE_PER_SECOND * dt),
+      0,
+    );
+    this._walkCameraHeight += this._walkLift;
     const upL = this.walkLocal;
     const headingL = this.walkHeadingLocal;
     const up = this.groundUp.copy(upL);

@@ -183,14 +183,15 @@ export const CACHE_GLSL = /* glsl */ `
       // Past here the light passes over anything that could stand in its way.
       if (tanEl * run + run * run / (2.0 * uRadius) > 10.0) break;
       // Less the fall of the ground away from this point's horizon plane.
-      // Past the first few steps the penumbra below is wider than half a texel
-      // of slope, so the nearest texel does as well as four filtered ones.
-      float ground = (k < 6 || uTestWorld > 0.5) ? cacheHeight(q, l)
+      // Far along, the penumbra below is wider than half a texel of slope, so
+      // the nearest texel does as well as four filtered ones. Much sooner than
+      // this and the edge of a hill's shadow came out as a flight of steps.
+      float ground = (k < 16 || uTestWorld > 0.5) ? cacheHeight(q, l)
         : texelFetch(uCacheHeight, cacheCell(floor(q / cacheTexel(l)), l), 0).r;
       float rise = ground - start - bias - run * run / (2.0 * uRadius);
       // Clearance in units of the penumbra, widened by how far this level's
       // filtered heights can be trusted at this distance.
-      float spread = sunSpread + (uTestWorld > 0.5 ? 1.5 : 0.5) * cacheTexel(l) / dist;
+      float spread = sunSpread + (uTestWorld > 0.5 ? 1.5 : 0.9) * cacheTexel(l) / dist;
       clearance = min(clearance, (tanEl - rise / run) / spread);
       if (clearance < -1.0) break;
       dist *= grow;

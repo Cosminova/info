@@ -193,7 +193,14 @@ export const GROUND_PHOTO_GLSL = /* glsl */ `
     tone = near * mix(vec3(1.0), far, 0.55);
     vec4 packed = textureGrad(uPhotoNormal, vec3(m * s, layer), dx * s, dy * s);
     vec2 n = packed.xy * 2.0 - 1.0;
-    slope = -n / max(sqrt(max(1.0 - dot(n, n), 0.0)), 0.5) * PHOTO_BUMP[k];
+    // Under a low sun the same bumps every few metres line up into rows running
+    // to the horizon. Weaker in some places than others, by the larger copy,
+    // they stop reading as rows, and past a hand's width to the pixel they go:
+    // by then no single stone is seen, only the repeat.
+    float across = max(dot(dx, dx), dot(dy, dy));
+    float uneven = clamp(dot(far, vec3(0.45)) - 0.35, 0.25, 1.4);
+    slope = -n / max(sqrt(max(1.0 - dot(n, n), 0.0)), 0.5) * PHOTO_BUMP[k]
+      * uneven * (1.0 - 0.8 * smoothstep(0.0009, 0.03, across));
     height = packed.z;
   }
 

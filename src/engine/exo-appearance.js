@@ -100,7 +100,7 @@ function weathering(name, d, kind, wet) {
   const between=([lo,hi])=>lo+r()*(hi-lo);
   const {cut,dunes}=WEATHERING[kind];
   const airless=d.volatiles==='airless';
-  const depth=between(cut)*(airless?.6:1.9);
+  const depth=between(cut)*(airless?.6:1);
   const duneKm=between(dunes??[0,0]);
   const riverSpacing=between([7,28]), riverKm=between([.35,1.8]);
   return {

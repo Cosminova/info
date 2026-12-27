@@ -234,7 +234,12 @@ export const TERRAIN_GLSL = /* glsl */ `
    * descent instead of popping. The gradient ignores the damping's own
    * derivative, which is a small error on the lighting and not on the shape.
    */
+  // Slope of the broad shape of the last erodedd: its two widest octaves, and
+  // rounded over at the ridge lines, where the real slope turns about at once.
+  vec3 gErodedLead;
+
   vec4 erodedd(vec3 p, float octaves, float gain, float damping) {
+    gErodedLead = vec3(0.0);
     vec4 sum = vec4(0.0);
     vec3 built = vec3(0.0);
     float amp = 0.5;
@@ -247,6 +252,9 @@ export const TERRAIN_GLSL = /* glsl */ `
       vec4 n = noised(p * freq);
       float r1 = 1.0 - abs(n.x);
       vec3 dr = 2.0 * r1 * -sign(n.x) * (accum * n.yzw) * freq;
+      if (i < 2) {
+        gErodedLead -= amp * w * 2.0 * r1 * n.x / sqrt(n.x * n.x + 0.03) * (accum * n.yzw) * freq;
+      }
       float damp = 1.0 / (1.0 + dot(built, built) * damping);
       sum.x += amp * (r1 * r1 - 0.42) * damp * w;
       sum.yzw += amp * dr * damp * w;
@@ -949,7 +957,7 @@ export const TERRAIN_GLSL = /* glsl */ `
    * Confined to a province, because a rift system that circles the whole body in
    * every direction is the specific failure this is meant to avoid.
    */
-  vec4 riftTerrain(vec3 dir, vec4 mask, float freq, float depth, float width) {
+  vec4 riftTerrain(vec3 dir, vec4 mask, float freq, float depth, float width, float radiusKm) {
     if (mask.x <= 0.001 || depth <= 0.0) return vec4(0.0);
 
     // Warped so the rift curves and branches rather than running as a great
@@ -984,12 +992,17 @@ export const TERRAIN_GLSL = /* glsl */ `
       // Shoulder: the flexural bulge either side of the trough, uplifted as the
       // floor dropped. Small, but it is what stops the rim reading as a cut.
       float t = (u - 1.0) / 0.5;
-      float bump = 1.0 - t;
-      height = 0.06 * bump * bump;
-      slope = -0.12 * bump / 0.5;
+      // Starts from nothing, where the wall left off: starting at full height
+      // put a sheer step along the whole length of the rim.
+      height = 0.06 * 6.75 * t * (1.0 - t) * (1.0 - t);
+      slope = 0.06 * 6.75 * (1.0 - t) * (1.0 - 3.0 * t) / 0.5;
     }
 
     float scale = depth * mask.x;
+    // A narrow stretch is a shallow one: rock stands at about thirty degrees
+    // over a height like this, so where the course pinches in the floor comes up.
+    float pitch = 2.7 * scale * length(gradient) / (width * radiusKm);
+    scale /= sqrt(1.0 + pitch * pitch * 4.0);
     return vec4(height * scale, slope * scale * gradient / width);
   }
 
@@ -1093,19 +1106,30 @@ export const TERRAIN_GLSL = /* glsl */ `
    * gradient leaves out how the stripes turn, a small error on the light only.
    */
   vec4 carveGullies(
-    vec4 t, vec3 d, float freq, float octaves, float depth, float radiusKm, vec3 seed, out float bed
+    vec4 t, vec3 broad, vec3 d, float freq, float octaves, float depth, float radiusKm, vec3 seed, out float bed
   ) {
     bed = 0.0;
     float keep = 1.0;
+    // Which way the stripes run, and how deep. broad is the slope of the land
+    // with everything small left out: rubble, crater walls, and the crease along
+    // a ridge. A valley kilometres deep that answered to those was switched on
+    // and off, or swung round, within a few metres, and each time left a sheer
+    // wall hundreds of metres high. The gullies already cut count for less than
+    // the land, so a stream cannot swing a finer one round inside its own bank.
+    vec3 steer = broad;
     for (int i = 0; i < 9; i++) {
       float w = clamp(octaves - float(i), 0.0, 1.0);
       if (w <= 0.0) break;
-      vec3 downhill = t.yzw - d * dot(t.yzw, d);
-      float run = length(downhill);
+      vec3 lead = steer - d * dot(steer, d);
+      float run = length(lead);
       // Flat ground sheds no water, so nothing is cut there.
-      float grip = smoothstep(0.012, 0.2, run / radiusKm);
+      float grip = smoothstep(0.004, 0.08, run / radiusKm);
       if (grip < 0.002) break;
-      vec3 across = cross(d, downhill) / run;
+      // Shrinks to nothing where the ground levels off, instead of staying at
+      // full length and flipping over: the stripes then fade out through a crest
+      // or a hollow, where a flip left a sheer step as tall as the gully.
+      float ease = 0.05 * radiusKm;
+      vec3 across = cross(d, lead) / sqrt(dot(lead, lead) + ease * ease);
 
       vec3 p = d * freq + seed;
       vec3 cell = floor(p);
@@ -1121,17 +1145,27 @@ export const TERRAIN_GLSL = /* glsl */ `
       }
       // Neighbouring cells out of step cancel; bringing the wave back to full
       // height keeps ridges and beds unbroken.
-      wave /= max(length(wave), 0.3);
+      wave /= max(length(wave), 0.6);
 
-      float amp = radiusKm / freq * depth * grip * keep * w;
+      // Loose ground slides once it lies steeper than about forty degrees, so
+      // land already near that is cut no further. Without it every octave added
+      // its own slope to the last, and valley sides stood up as sheer walls:
+      // black slabs in the light, and a saw's edge wherever a wall was thinner
+      // than the gap between two points of the mesh.
+      float room = 1.0 - smoothstep(0.35, 0.85, run / radiusKm);
+      float amp = radiusKm / freq * depth * grip * keep * w * room;
       t.x -= amp * (0.5 - 0.5 * wave.x);
-      t.yzw -= across * (amp * 3.14159265 * freq * wave.y);
+      vec3 cut = across * (amp * 3.14159265 * freq * wave.y);
+      t.yzw -= cut;
+      steer -= 0.45 * cut;
       float low = 0.5 - 0.5 * wave.x;
       bed = max(bed * 0.85, low * low * low * grip * w);
       // Finer gullies die out on the crests and beds of coarser ones, which
       // keeps those lines crisp.
       keep *= 1.0 - 0.55 * wave.x * wave.x;
       freq *= 2.03;
+      // Side streams are shallower for their width than the valley they join.
+      depth *= 0.8;
       seed += 17.31;
     }
     return t;

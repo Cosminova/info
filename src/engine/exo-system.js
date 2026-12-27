@@ -102,7 +102,9 @@ export function specFromPlanet(entry, described, hostKey) {
     : 0;
   const stops = described.palette;
   // Gullies are cut a few to each range, whatever size the ranges are.
-  const erosionFreq = gaseous ? 400 : Math.round(described.radiusKm / 32 * appearance.rangeScale);
+  // Never fewer than a few ranges round a small moon: rounded to none, the
+  // gullies between them were infinitely wide and the ground had no height.
+  const erosionFreq = gaseous ? 400 : Math.max(Math.round(described.radiusKm / 32 * appearance.rangeScale), 5);
   const gullies = character.gullies && (() => {
     const [perRange, depth, , sediment] = character.gullies;
     const spacingKm = described.radiusKm / (erosionFreq * perRange);
@@ -142,7 +144,8 @@ export function specFromPlanet(entry, described, hostKey) {
     macroRelief: gaseous ? 0 : 0.0012 * appearance.relief,
     // Worn, sharp-crested mountain ranges on top, peaks a few kilometres high
     // and ranges tens of kilometres apart, so there are valleys between them.
-    erosion: gaseous ? 0 : 1.7 * (character.ruggedness ?? .2) * clamp(described.radiusKm * 0.0003, 0.8, 3),
+    erosion: gaseous ? 0 : 1.7 * (character.ruggedness ?? .2)
+      * Math.min(clamp(described.radiusKm * 0.0003, 0.8, 3), described.radiusKm * 0.02),
     erosionFreq,
     rockDensity: gaseous ? 0 : gliese12b ? 0.85 : 0.5,
     groundRelief: gaseous ? 0 : 1,

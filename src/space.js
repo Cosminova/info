@@ -68,6 +68,7 @@ import { buildColorLookup, colorIndexToLinearRgb } from './color.js';
 import { describeStar, spectralTemperature, starLook, starTint, surfaceBrightness, SOLAR_TEFF } from './engine/stellar.js';
 import { hashName } from './engine/classify.js';
 import { createDitherPass } from './dither.js';
+import { DRAW_SCALE, TemporalResolve } from './engine/temporal.js';
 import { createAmbient, sceneWeights } from './engine/ambient.js';
 import { createDistantBodies } from './engine/distant-bodies.js';
 import { createQuality } from './engine/quality.js';
@@ -1834,7 +1835,63 @@ composer.renderTarget1.samples = 0;
 function renderFrame() {
   composer.writeBuffer = composer.renderTarget1;
   composer.readBuffer = composer.renderTarget2;
+  const body = temporalBody();
+  useTemporal(Boolean(body));
+  if (!body) {
+    composer.render();
+    return;
+  }
+  const picture = temporal.render(renderer, scenePasses, [camera, skyCamera], body);
+  pictureMaterial.uniforms.tDiffuse.value = picture.texture;
+  // The scene is drawn; what is left of the chain works on the finished picture.
+  const enabled = scenePasses.map((pass) => pass.enabled);
+  for (const pass of scenePasses) pass.enabled = false;
+  sanitizePass.enabled = false;
+  picturePass.enabled = true;
   composer.render();
+  picturePass.enabled = false;
+  sanitizePass.enabled = true;
+  scenePasses.forEach((pass, i) => { pass.enabled = enabled[i]; });
+}
+
+/** Off only for checks that want every pixel drawn afresh. */
+let temporalAllowed = true;
+let temporalOn = false;
+let smoothEdges = true;
+const temporal = new TemporalResolve();
+// Share of the screen's height a world has to fill before its pixels are what
+// the frame is spent on. Apart, so that hovering between them does not flap.
+const TEMPORAL_FROM = 0.4;
+const TEMPORAL_UNTIL = 0.3;
+
+/**
+ * The world the picture can be built up over several frames for, or null when
+ * every pixel should be drawn each frame: out among the stars, where drawing is
+ * cheap and points of light are better sharp, and wherever something fills the
+ * view that does not turn with the world, like a cockpit.
+ */
+function temporalBody() {
+  if (!temporalAllowed || state.riding || state.viewFromEarth || ship.active || holePass.enabled) return null;
+  const key = cameraFrame.key;
+  const surface = surfaceOf(key);
+  if (!surface?.planet.group.visible) return null;
+  const centre = surface.planet.group.position;
+  const distance = Math.max(centre.distanceTo(camera.position), surface.radius);
+  const share = (2 * Math.asin(surface.radius / distance)) / (camera.fov * (Math.PI / 180));
+  if (share < (temporalOn ? TEMPORAL_UNTIL : TEMPORAL_FROM)) return null;
+  return { key, spin: surface.planet.spin.quaternion, centre };
+}
+
+function useTemporal(on) {
+  if (on === temporalOn) return;
+  temporalOn = on;
+  if (!on) temporal.release();
+  resize();
+}
+
+/** Pixels actually drawn per CSS pixel, for things sized in pixels. */
+function drawRatio() {
+  return renderer.getPixelRatio() * (temporalOn ? DRAW_SCALE : 1);
 }
 const skyPass = new RenderPass(skyScene, skyCamera);
 const mainPass = new RenderPass(scene, camera);
@@ -1896,6 +1953,41 @@ const holePass = new (class extends Pass {
 })();
 holePass.enabled = false;
 
+const scenePasses = [skyPass, mainPass, holePass];
+/** Hands the picture built from several frames to the passes after the scene. */
+const pictureMaterial = copyMaterial.clone();
+// Its alpha counts frames, and the bloom would take that for brightness.
+// Building it up softens fine grain a little, so that is put back, held inside
+// the range of the pixels around it so that no edge gains a halo.
+pictureMaterial.fragmentShader = `
+  uniform sampler2D tDiffuse;
+  varying vec2 vUv;
+  vec3 at(ivec2 p) {
+    vec3 c = texelFetch(tDiffuse, clamp(p, ivec2(0), textureSize(tDiffuse, 0) - 1), 0).rgb;
+    return c / (1.0 + max(c.r, max(c.g, c.b)));
+  }
+  void main() {
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    vec3 c = at(p);
+    vec3 n = at(p + ivec2(0, 1));
+    vec3 s = at(p - ivec2(0, 1));
+    vec3 e = at(p + ivec2(1, 0));
+    vec3 w = at(p - ivec2(1, 0));
+    vec3 low = min(c, min(min(n, s), min(e, w)));
+    vec3 high = max(c, max(max(n, s), max(e, w)));
+    c = clamp(c + (c - (n + s + e + w) * 0.25) * 0.6, low, high);
+    gl_FragColor = vec4(c / max(1.0 - max(c.r, max(c.g, c.b)), 1e-4), 1.0);
+  }`;
+const pictureQuad = new FullScreenQuad(pictureMaterial);
+const picturePass = new (class extends Pass {
+  render(r, writeBuffer) {
+    r.setRenderTarget(writeBuffer);
+    pictureQuad.render(r);
+  }
+})();
+picturePass.enabled = false;
+
+composer.addPass(picturePass);
 composer.addPass(skyPass);
 composer.addPass(mainPass);
 composer.addPass(holePass);
@@ -1922,12 +2014,17 @@ function resize() {
   const ratio = basePixelRatio() * quality.renderScale;
   // A Retina picture is already finer than the eye wants its edges, so two
   // samples do there what four do on a plain monitor, for half the shading.
-  if (composer.renderTarget2.samples > 0) composer.renderTarget2.samples = ratio >= 1.25 ? 2 : 4;
+  const samples = !platform.antialias || !smoothEdges || temporalOn ? 0 : ratio >= 1.25 ? 2 : 4;
+  if (composer.renderTarget2.samples !== samples) {
+    composer.renderTarget2.samples = samples;
+    composer.renderTarget2.dispose();
+  }
   renderer.setPixelRatio(ratio);
   renderer.setSize(width, height, false);
   composer.setPixelRatio(ratio);
   composer.setSize(width, height);
   bloomPass.resolution.set(width * ratio, height * ratio);
+  if (temporalOn) temporal.setSize(width * ratio, height * ratio);
   camera.aspect = width / height;
   skyCamera.aspect = width / height;
   camera.updateProjectionMatrix();
@@ -2425,6 +2522,8 @@ function walkOnGround(surface, key, now) {
   }
   controls.walkGroundAt = (dir) => walkSupport.floor(dir);
   controls.walkGroundAround = (dir) => walkSupport.highestAround(dir);
+  controls.walkLandAt = (dir) => walkSupport.nearFloor(dir);
+  walkSupport.measureNear(controls.walkLocal, controls.walkVelocity);
   let floor = walkSupport.floor(controls.walkLocal, true);
   // Just after touching down the relief is still arriving under your feet and
   // the measured patch is a frame or two behind it, so for that moment the
@@ -3804,7 +3903,7 @@ function frame(now) {
     cameraWorld: cam,
     camera,
     pixelsPerRadian,
-    pixelRatio: renderer.getPixelRatio(),
+    pixelRatio: drawRatio(),
     selectedKey: craftShown,
     showCraft: state.showCraft,
     showTrajectories: state.showTrajectories,
@@ -3945,7 +4044,7 @@ function frame(now) {
       });
     }
   }
-  distantBodies.end(renderer.getPixelRatio());
+  distantBodies.end(drawRatio());
   if (!state.showDistantMarkers) distantBodies.object.visible = false;
   orbitLines.update({
     visible: state.showOrbits,
@@ -4005,7 +4104,7 @@ function frame(now) {
       simSeconds,
       visible: state.showBlackHoles,
       pixelsPerRadian,
-      pixelRatio: renderer.getPixelRatio(),
+      pixelRatio: drawRatio(),
       exposure: state.exposure,
     });
   }
@@ -4016,7 +4115,7 @@ function frame(now) {
     place: placeRelative,
     time: now / 1000,
     pixelsPerRadian,
-    pixelRatio: renderer.getPixelRatio(),
+    pixelRatio: drawRatio(),
     exposure: state.exposure,
     steps: platform.mobile ? 28 : 44,
   });
@@ -4049,7 +4148,7 @@ function frame(now) {
   const magnification = Math.max(58 / Math.max(camera.fov, 1e-4), 1);
   deepField.update({
     cameraWorld: cam,
-    pixelRatio: renderer.getPixelRatio(),
+    pixelRatio: drawRatio(),
     sunDistanceKm: fromSun,
     limitMagnitude: Math.min(7.2 + 2.5 * Math.log10(magnification), 21),
     gain: (viewingGalaxy
@@ -4063,7 +4162,7 @@ function frame(now) {
 
   cosmos.update({
     cameraWorld: cam,
-    pixelRatio: renderer.getPixelRatio(),
+    pixelRatio: drawRatio(),
     pxPerRad: renderer.domElement.height / (2 * Math.tan((camera.fov * Math.PI) / 360)),
     sunDistanceKm: fromSun,
     cameraDistanceToSunKm: fromSun,
@@ -4649,12 +4748,16 @@ window.cosminova = {
   },
   /** For checks that compare renders of the same surface tessellated differently. */
   setAntialias(enabled) {
-    const samples = enabled && platform.antialias ? 4 : 0;
-    const target = composer.renderTarget2;
-    if (target.samples === samples) return;
-    target.samples = samples;
-    target.dispose();
+    smoothEdges = enabled;
+    temporalAllowed = enabled;
+    useTemporal(false);
+    resize();
   },
+  /** For checks that compare building the picture over frames with drawing it whole. */
+  setTemporal(enabled) {
+    temporalAllowed = enabled;
+  },
+  get temporal() { return temporalOn; },
   /** Screenshot scripts hide the interface rather than crop around it. */
   setUiVisible(visible) {
     testWorldGuide.style.display = visible ? "" : "none";

@@ -4,6 +4,20 @@ import { Vector3, Ray } from 'three';
 // confirmed tile. A slow fence/readback therefore delays a step, never lets the
 // eye tunnel into a hillside. Follow the triangle planes continuously rather
 // than stepping between neighbourhood vertex maxima.
+//
+// Those triangles can cut straight across the land itself: on a cliff, or while
+// the ground is still refining under a runner, by tens of metres, and when they
+// do sharpen the hill arrives around whoever is standing there. So the land is
+// also measured as it is, on a small grid round the walker, and the eye is kept
+// above that as well.
+// Squared, as many points as one reading of the ground can hold.
+const NEAR_SIDE = 8;
+const NEAR_LEAST_KM = 0.0012;
+// Reaches as far as the walker can get before the next grid arrives.
+const NEAR_SECONDS = 0.18;
+// Up to this spacing the highest corner of a cell stands for all of it.
+const NEAR_STRICT_KM = 0.003;
+
 export class WalkSupport {
   constructor(planet, renderer) {
     this.planet = planet;
@@ -12,9 +26,51 @@ export class WalkSupport {
     this.pending = null;
     this.generation = 0;
     this.blockedSteps = 0;
+    this.near = null;
+    // Its own readback channel, so it never holds up the next step.
+    this.nearProbe = {};
   }
 
-  reset() { this.generation++; this.tile = null; this.pending = null; }
+  reset() { this.generation++; this.tile = null; this.pending = null; this.near = null; }
+
+  /** Starts measuring the land around `dir`, unless that is still under way. */
+  measureNear(dir, speedKm = 0) {
+    const reach = Math.max(NEAR_LEAST_KM, speedKm * NEAR_SECONDS);
+    const step = (reach * 2) / (NEAR_SIDE - 1) / this.planet.radius;
+    const centre = dir.clone();
+    const east = new Vector3(0, 1, 0).cross(centre);
+    if (east.lengthSq() < 1e-6) east.set(1, 0, 0);
+    east.normalize();
+    const north = new Vector3().crossVectors(centre, east);
+    const half = (NEAR_SIDE - 1) / 2;
+    const dirs = Array.from({ length: NEAR_SIDE * NEAR_SIDE }, (_, i) => centre.clone()
+      .addScaledVector(east, ((i % NEAR_SIDE) - half) * step)
+      .addScaledVector(north, (Math.floor(i / NEAR_SIDE) - half) * step)
+      .normalize());
+    const generation = this.generation;
+    this.planet.groundHeightsKmAsync(this.renderer, dirs, { owner: this.nearProbe })?.then((heights) => {
+      if (generation !== this.generation || !heights.every(Number.isFinite)) return;
+      this.near = { centre, east, north, step, heights };
+    }, () => {});
+  }
+
+  /** Height of the land itself at `dir`, or null where it has not been measured. */
+  nearFloor(dir) {
+    const { near } = this;
+    if (!near) return null;
+    const offset = dir.clone().sub(near.centre);
+    const x = offset.dot(near.east) / near.step + (NEAR_SIDE - 1) / 2;
+    const y = offset.dot(near.north) / near.step + (NEAR_SIDE - 1) / 2;
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    if (ix < 0 || iy < 0 || ix >= NEAR_SIDE - 1 || iy >= NEAR_SIDE - 1) return null;
+    const at = iy * NEAR_SIDE + ix;
+    const [a, b, c, d] = [0, 1, NEAR_SIDE, NEAR_SIDE + 1].map((k) => near.heights[at + k]);
+    if (near.step * this.planet.radius <= NEAR_STRICT_KM) return Math.max(a, b, c, d);
+    const fx = x - ix;
+    const fy = y - iy;
+    return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy;
+  }
 
   describe(dir) {
     const s = this.planet.sphere;

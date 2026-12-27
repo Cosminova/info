@@ -368,6 +368,8 @@ const RELIEF_GLSL = /* glsl */ `
       crust = crustField(d, uSurfaceSeed);
       t += crust * uCrustRelief;
     }
+    // Slope of the broad land alone, which is what the gullies run down.
+    vec3 broad = t.yzw;
     // Giant impact basins. The crater octaves below start at a cell of a
     // kilometre or two and only get finer, which is the right range for the
     // craters that cover a surface but leaves out the few impacts large enough
@@ -442,6 +444,7 @@ const RELIEF_GLSL = /* glsl */ `
         float scale = uErosion * highland;
         t.x += worn.x * scale;
         t.yzw += worn.yzw * uErosionFreq * scale;
+        broad += gErodedLead * uErosionFreq * scale;
       }
     }
     // How deep into a fracture the point sits is handed back for colouring: fresh
@@ -562,15 +565,18 @@ const RELIEF_GLSL = /* glsl */ `
       // tread ending at a cliff. Only over some provinces, so a world has its
       // mesa country and its rolling country rather than steps everywhere.
       float province = smoothstep(0.3, 0.55, fbmd(d * 3.1 + uSurfaceSeed * 0.021 + 17.0, 3, 2.0, 0.5).x);
-      float amt = uTerrace * province;
+      // A bench steepens the slope it is cut from several times over, so it is
+      // for gentle country; on a mountainside it made sheer walls.
+      float lie = length(t.yzw - d * dot(t.yzw, d)) / uRadius;
+      float amt = uTerrace * province * (1.0 - smoothstep(0.1, 0.3, lie));
       if (amt > 0.001) {
         float s = t.x / uTerraceKm;
         float f = fract(s);
-        float riser = smoothstep(0.78, 1.0, f);
+        float riser = smoothstep(0.6, 1.0, f);
         float stepped = (floor(s) + riser) * uTerraceKm;
         // Slope scaled with the height map: nearly flat on a tread, steep on a
         // riser, which is what the lighting needs to draw the cliff.
-        float slope = 6.0 * ((f - 0.78) / 0.22) * (1.0 - (f - 0.78) / 0.22) / 0.22 * step(0.78, f);
+        float slope = 6.0 * ((f - 0.6) / 0.4) * (1.0 - (f - 0.6) / 0.4) / 0.4 * step(0.6, f);
         t.x = mix(t.x, stepped, amt);
         t.yzw *= mix(1.0, max(slope, 0.08), amt);
       }
@@ -598,14 +604,14 @@ const RELIEF_GLSL = /* glsl */ `
         if (uGully.y > 0.0) {
           // Rock breaks along the weaknesses it already has: walls that jog and
           // flare, not a ribbon of one width.
-          vec4 jog = fbmd(d * 11.0 + 4.7, 4, 2.13, 0.55);
+          vec4 jog = fbmd(d * 11.0 + 4.7, 3, 2.13, 0.42);
           vec4 flare = noised(d * 6.3 + 29.0);
-          course = normalize(d + jog.yzw * 0.011 + flare.yzw * 0.012);
+          course = normalize(d + jog.yzw * 0.007 + flare.yzw * 0.012);
           width *= clamp(1.0 + flare.x * 1.1 + jog.x * 0.9, 0.35, 2.2);
         }
         t += riftTerrain(
           course, provinceMask(crust, uRiftCoverage, 0.04),
-          uRiftFreq, uRiftDepth, max(width, 1e-4)
+          uRiftFreq, uRiftDepth, max(width, 1e-4), uRadius
         );
       }
       if (uVolcanoCoverage > 0.001) {
@@ -631,7 +637,7 @@ const RELIEF_GLSL = /* glsl */ `
       float dry = uSeaLevelKm > 0.0 ? smoothstep(-0.05, 0.15, t.x - uSeaLevelKm) : 1.0;
       if (cuts > 0.0 && dry > 0.0) {
         float bed;
-        t = carveGullies(t, d, uGully.x, cuts, uGully.y * dry, uRadius, weatherSeed, bed);
+        t = carveGullies(t, broad, d, uGully.x, cuts, uGully.y * dry, uRadius, weatherSeed, bed);
         marks.x = max(marks.x, bed * uGully.w);
       }
     }
@@ -3401,8 +3407,10 @@ export class Planet {
     const altitudeRadii = distance / this.radius;
     // Shadow fill only near the ground: from orbit it would wash out the
     // terminator, which is the one place relief shows from up there.
-    const fill = spec.skyFill ?? (u.uRockDensity.value <= 0 ? 0 : spec.atmosphere ? 0.12 : 0.045);
-    u.uSkyFill.value = fill * clamp(1 - distance / 80, 0, 1);
+    // Sunlit rock all round throws several hundredths of its light back into a
+    // shadow even without air.
+    const fill = spec.skyFill ?? (spec.banding ? 0 : spec.atmosphere ? 0.12 : 0.07);
+    u.uSkyFill.value = fill * clamp(1 - distance / 160, 0, 1);
     const quad = (this.spec.pixelsPerQuad ?? 10) / Math.max(patchScale, 0.05);
     // Shading takes its relief per pixel, so the mesh only carries silhouettes.
     // Quads a few pixels wide put most pixels on a triangle's edge, where each
