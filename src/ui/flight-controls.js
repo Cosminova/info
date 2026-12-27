@@ -23,9 +23,9 @@ import { platform } from '../engine/platform.js';
  * with _applyKeys in camera-controls.js.
  */
 const PAD = [
-  { code: 'KeyQ', label: 'Q', tip: 'Descend' },
+  { code: 'KeyQ', label: 'Q', tip: 'Down' },
   { code: 'KeyW', label: 'W', tip: 'Thrust forward' },
-  { code: 'KeyE', label: 'E', tip: 'Climb' },
+  { code: 'KeyE', label: 'E', tip: 'Up' },
   { code: 'KeyA', label: 'A', tip: 'Slide left' },
   { code: 'KeyS', label: 'S', tip: 'Thrust back' },
   { code: 'KeyD', label: 'D', tip: 'Slide right' },
@@ -61,8 +61,8 @@ const HINT = platform.touch
     walking: 'Hold W/S to walk, longer to run \u00b7 Boost: 10\u00d7 \u00b7 rise E, crouch Q \u00b7 drag to look',
   }
   : {
-    flying: 'Thrust W/S \u00b7 slide A/D \u00b7 climb E, dive Q \u00b7 hold to accelerate \u00b7 [ ] set speed \u00b7 drag to steer',
-    roaming: 'Thrust W/S \u00b7 slide A/D \u00b7 climb E, dive Q \u00b7 hold to accelerate \u00b7 wheel or [ ] set speed \u00b7 drag to turn',
+    flying: 'Move W/A/S/D \u00b7 up Space, down Shift \u00b7 hold to speed up \u00b7 Z boost \u00b7 wheel sets speed \u00b7 drag to look \u00b7 click a star to fly there',
+    roaming: 'Move W/A/S/D \u00b7 up Space, down Shift \u00b7 hold to speed up \u00b7 Z boost \u00b7 wheel sets speed \u00b7 drag to look \u00b7 click a star to fly there',
     ship: 'Throttle W/S \u00b7 turn A/D, arrows \u00b7 roll Q/E \u00b7 drag to steer \u00b7 Shift boost \u00b7 J warp \u00b7 V view \u00b7 X stop',
     walking: 'Walk W/S \u00b7 step A/D \u00b7 hold to speed up \u00b7 Shift or Boost: 10\u00d7 \u00b7 [ ] set pace \u00b7 wheel rises \u00b7 drag to look',
   };
@@ -127,13 +127,13 @@ export function createFlightControls({ controls, prefs }) {
     type: 'button',
     class: 'flight-boost',
     text: 'Boost',
-    'data-tip': platform.touch ? 'Fly 4\u00d7 faster, walk 10\u00d7 faster' : 'Fly 4\u00d7 faster, walk 10\u00d7 faster (hold Shift)',
+    'data-tip': platform.touch ? 'Fly 5\u00d7 faster, walk 10\u00d7 faster' : 'Fly 5\u00d7 faster, walk 10\u00d7 faster (hold Z)',
     'aria-pressed': 'false',
     onClick: () => {
       const on = boost.getAttribute('aria-pressed') !== 'true';
       boost.setAttribute('aria-pressed', String(on));
       css(boost, 'is-active', on);
-      controls.setInput('ShiftLeft', on);
+      controls.setInput('KeyZ', on);
     },
   });
 
@@ -236,7 +236,7 @@ export function createFlightControls({ controls, prefs }) {
         for (const button of buttons) button.press(false);
         boost.setAttribute('aria-pressed', 'false');
         css(boost, 'is-active', false);
-        controls.setInput('ShiftLeft', false);
+        controls.setInput('KeyZ', false);
       }
     },
 

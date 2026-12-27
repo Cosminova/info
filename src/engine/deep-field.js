@@ -645,7 +645,13 @@ export class DeepField {
       const lum = 0.22 * Math.min(1.0, Math.pow(10, -0.12 * Math.max(mag - 3.5, 0)));
       params[i * 3] = shape.morph;
       params[i * 3 + 1] = hashId(g.id);
-      params[i * 3 + 2] = Math.max(0.12, Math.min(0.32, lum));
+      // A dwarf's few stars spread over degrees of sky are fainter than the sky
+      // between them: the Sagittarius Dwarf, at magnitude 4.5 and seven degrees
+      // across, hung there as big and plain as the Clouds of Magellan.
+      const squareArcmin = Math.max((g.aMaj ?? 0.1) * (g.aMin ?? g.aMaj ?? 0.1) * 2827, 0.01);
+      const spread = mag + 2.5 * Math.log10(squareArcmin);
+      const haze = Math.max(0.05, Math.pow(10, -0.4 * Math.max(spread - 14.6, 0)));
+      params[i * 3 + 2] = Math.max(0.12, Math.min(0.32, lum)) * haze;
     }
 
     const plane = new PlaneGeometry(2, 2);

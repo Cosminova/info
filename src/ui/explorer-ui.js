@@ -50,8 +50,8 @@ const CAMERA_MODES = [
     value: 'orbit',
     label: 'Orbit',
     title: TOUCH
-      ? 'Circle the selected body. Drag to swing around it, pinch to close in.'
-      : 'Circle the selected body. Drag to swing around it, scroll to close in.',
+      ? 'Go into orbit round whatever you are nearest to. Drag to swing around it, pinch to close in.'
+      : 'Go into orbit round whatever you are nearest to (O). Drag to swing around it, scroll to close in.',
   },
   {
     value: 'free',
@@ -59,15 +59,8 @@ const CAMERA_MODES = [
     title: TOUCH
       ? 'Fly anywhere on your own, tied to nothing. Flight pad to move, drag to look, pinch sets speed. '
         + 'Speed scales with how close the nearest surface is, and near a world the horizon stays level.'
-      : 'Fly anywhere on your own, tied to nothing (F). W/S forward and back, A/D slide, E/Q up and down, '
+      : 'Fly anywhere on your own, tied to nothing (F). W/S forward and back, A/D slide, Space up, Shift down, Z boosts, '
         + 'drag to look, the wheel sets speed. Near a world the horizon stays level.',
-  },
-  {
-    value: 'track',
-    label: 'Track',
-    title: TOUCH
-      ? 'Thrust with the flight pad, but the view stays locked on the selected body.'
-      : 'Thrust with WASD, but the view stays locked on the selected body.',
   },
   {
     value: 'walk',
@@ -926,6 +919,19 @@ export function createExplorerUI(config) {
     ]);
   }
 
+  // -------------------------------------------------------------------- notice
+
+  const noticeBox = el('div', { class: 'notice', role: 'status', hidden: true });
+  document.body.append(noticeBox);
+  let noticeTimer = 0;
+  /** A line of text over the view for a few seconds: why something did not happen. */
+  function notice(message) {
+    text(noticeBox, message);
+    show(noticeBox, true);
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => show(noticeBox, false), 3800);
+  }
+
   // ------------------------------------------------------------------- actions
 
   /** The verbs shared by the inspector, the context menu and search. */
@@ -937,27 +943,20 @@ export function createExplorerUI(config) {
         break;
       case 'center':
       case 'target':
-        hooks.selectTarget(key, { fly: false });
+        hooks.selectTarget(key, { fly: true });
         break;
       case 'orbit':
-        hooks.selectTarget(key, { fly: false });
-        setCameraMode('orbit');
-        break;
-      case 'track':
-        hooks.selectTarget(key, { fly: false });
-        setCameraMode('track');
+        hooks.selectTarget(key, { fly: true, mode: 'orbit' });
         break;
       case 'land':
-        hooks.selectTarget(key, { fly: false });
-        controls.descendToSurface();
-        // Straight onto your feet: the landing is where walking starts.
-        if (resolved?.kind === 'body') setCameraMode('walk');
+        hooks.beginWalk(key);
+        syncCamera();
         break;
       case 'onboard':
         hooks.viewFromCraft?.(key);
         break;
       case 'info':
-        hooks.selectTarget(key, { fly: false });
+        if (key !== state.target) hooks.selectTarget(key, { fly: true });
         togglePanel('inspector', true);
         break;
       case 'bookmark':
@@ -976,33 +975,19 @@ export function createExplorerUI(config) {
   function setCameraMode(mode) {
     // Roam and Fly are one thing now: free flight.
     if (mode === 'roam') mode = 'free';
-    if (mode !== 'ship') hooks.setShip?.(false);
-    // Leaving roam has to hand the target back before anything else reads the
-    // distance, since roaming leaves the camera somewhere no bearing describes.
-    if (mode !== 'free' && mode !== 'ship') controls.stopRoam();
-    if (mode !== 'walk') controls.stopWalk();
-    if (mode === 'walk') {
-      controls.trackTarget = false;
-      if (resolveWorld(state.target)?.kind !== 'body') return;
-      controls.startWalk({ descend: true });
-    } else if (mode === 'orbit') {
-      controls.mode = 'orbit';
-      controls.trackTarget = false;
-    } else if (mode === 'free') {
-      controls.trackTarget = false;
+    if (mode === 'walk') hooks.beginWalk();
+    else if (mode === 'orbit') hooks.orbitNearest();
+    else if (mode === 'ship') hooks.setShip?.(true);
+    else {
+      hooks.setShip?.(false);
+      if (state.viewFromEarth) hooks.setViewFromEarth(false);
+      controls.stopFlight();
+      controls.stopWalk();
       controls.startRoam();
-    } else if (mode === 'track') {
-      controls.mode = 'fly';
-      controls.trackTarget = true;
-    } else if (mode === 'ship') {
-      hooks.setShip?.(true);
     }
-    modeControl.set(mode);
-    // Orbit has nothing for thrust to do, so the pad only exists in the modes
-    // where pressing a key moves you.
-    flight.setVisible(mode !== 'orbit');
-    flight.setRoaming(mode === 'free' || mode === 'ship');
-    flight.setWalking(mode === 'walk');
+    // The button that was clicked must not take the next press of Space.
+    document.activeElement?.blur?.();
+    syncCamera();
   }
 
   function currentMode() {
@@ -1010,7 +995,7 @@ export function createExplorerUI(config) {
     if (controls.mode === 'roam') return 'free';
     if (controls.mode === 'walk') return 'walk';
     if (state.viewFromEarth) return 'orbit';
-    if (controls.mode === 'fly') return controls.trackTarget ? 'track' : 'free';
+    if (controls.mode === 'fly' || controls.arriveMode === 'roam') return 'free';
     return 'orbit';
   }
 
@@ -1066,11 +1051,9 @@ export function createExplorerUI(config) {
       items: [
         { label: 'Go to', run: () => runAction('goto', key), shortcut: prettyChord(shortcuts.binding('nav.goto')) },
         { label: 'Orbit', run: () => runAction('orbit', key) },
-        { label: 'Track', run: () => runAction('track', key) },
-        { label: 'Land', run: () => runAction('land', key), disabled: resolved.kind !== 'body' },
+        { label: 'Land', run: () => runAction('land', key), disabled: !hooks.walkable(key) },
         '-',
         { label: 'View information', run: () => runAction('info', key) },
-        { label: 'Set as target', run: () => runAction('target', key) },
         { label: 'Add bookmark', run: () => runAction('bookmark', key) },
         '-',
         { label: 'Find parent', run: () => runAction('parent', key), disabled: !parentKey },
@@ -1291,21 +1274,21 @@ export function createExplorerUI(config) {
   shortcuts.register({ id: 'toggle.music', key: 'F12', label: 'Music', group: 'Interface', run: () => setViewOption('music', !prefs.get('view.music', true)) });
   shortcuts.register({ id: 'toggle.hud', key: 'H', label: 'Bottom readouts', group: 'Interface', run: () => { prefs.toggle('hud'); hudCheck.set(prefs.get('hud')); syncDisplay(); } });
 
-  shortcuts.register({ id: 'time.pause', key: 'Space', label: 'Pause or resume time', group: 'Simulation', run: () => { state.playing = !state.playing; timeBar.sync(); } });
+  shortcuts.register({ id: 'time.pause', key: 'Space', label: 'Pause or resume time (K while flying)', group: 'Simulation', when: () => !controls.steering, run: () => { state.playing = !state.playing; timeBar.sync(); } });
+  shortcuts.register({ id: 'time.pauseAny', key: 'K', label: 'Pause or resume time, in any mode', group: 'Simulation', run: () => { state.playing = !state.playing; timeBar.sync(); } });
   shortcuts.register({ id: 'time.faster', key: '.', label: 'Faster', group: 'Simulation', run: () => timeBar.setRateAndPlay(nextRate(1)) });
   shortcuts.register({ id: 'time.slower', key: ',', label: 'Slower or reverse', group: 'Simulation', run: () => timeBar.setRateAndPlay(nextRate(-1)) });
   shortcuts.register({ id: 'time.now', key: 'N', label: 'Jump to the present', group: 'Simulation', run: () => { hooks.setDate(new Date()); timeBar.setRateAndPlay(1); } });
 
   shortcuts.register({ id: 'nav.goto', key: 'G', label: 'Travel to the selection', group: 'Navigation', run: () => runAction('goto') });
-  shortcuts.register({ id: 'nav.orbit', key: 'O', label: 'Orbit the selection', group: 'Navigation', run: () => runAction('orbit') });
-  shortcuts.register({ id: 'nav.track', key: 'T', label: 'Track the selection', group: 'Navigation', run: () => setCameraMode(currentMode() === 'track' ? 'free' : 'track') });
+  shortcuts.register({ id: 'nav.orbit', key: 'O', label: 'Orbit the nearest object', group: 'Navigation', run: () => setCameraMode('orbit') });
   shortcuts.register({ id: 'nav.roam', key: 'R', label: 'Fly free of any target', group: 'Navigation', run: () => setCameraMode(currentMode() === 'free' ? 'orbit' : 'free') });
   controls.onFlyKey = () => setCameraMode(currentMode() === 'free' ? 'orbit' : 'free');
   shortcuts.register({ id: 'ship.toggle', key: 'P', label: 'Take or leave the ship', group: 'Ship', run: () => setCameraMode(currentMode() === 'ship' ? 'orbit' : 'ship') });
   shortcuts.register({ id: 'ship.view', key: 'V', label: 'Chase or cockpit view', group: 'Ship', when: () => hooks.shipActive?.(), run: () => hooks.toggleShipView?.() });
   shortcuts.register({ id: 'ship.brake', key: 'X', label: 'Full stop', group: 'Ship', when: () => hooks.shipActive?.(), run: () => hooks.shipBrake?.() });
   shortcuts.register({ id: 'ship.warp', key: 'J', label: 'Engage or drop warp', group: 'Ship', when: () => hooks.shipActive?.(), run: () => hooks.toggleWarp?.() });
-  shortcuts.register({ id: 'nav.land', key: 'L', label: 'Descend to the surface', group: 'Navigation', run: () => runAction('land') });
+  shortcuts.register({ id: 'nav.land', key: 'L', label: 'Walk where the crosshair points', group: 'Navigation', run: () => setCameraMode('walk') });
   shortcuts.register({ id: 'nav.bookmark', key: 'B', label: 'Bookmark the selection', group: 'Navigation', run: () => runAction('bookmark') });
 
   // Esc unwinds one layer at a time, topmost first, so it is always the way back
@@ -1318,6 +1301,7 @@ export function createExplorerUI(config) {
       if (search.isOpen) return search.close();
       if (anyDialogOpen()) { for (const [id] of dialogs) toggleDialog(id, false); return; }
       if (isImmersive()) return setImmersive(false);
+      if (controls.flying) controls.stopFlight();
       return undefined;
     },
   });
@@ -1550,8 +1534,7 @@ export function createExplorerUI(config) {
     if (!inspectorPanel.root.hidden) {
       inspector.render(described, key);
       inspector.setCapabilities({
-        canLand: resolved?.kind === 'body',
-        canFollow: Boolean(resolved),
+        canLand: Boolean(resolved) && hooks.walkable(key),
         canRide: resolved?.kind === 'craft' && !resolved.craft?.onSurface,
         riding: hooks.isRiding?.() === resolved?.craft?.key,
       });
@@ -1579,21 +1562,19 @@ export function createExplorerUI(config) {
       // Hover probe on the same clock. Picking walks the destination list, which
       // is not something to do every frame for a decoration.
       if (hoverAt.x || hoverAt.y) {
-        const hit = hooks.pick(hoverAt.x, hoverAt.y);
-        hoverKey = hit;
-        if (hit) {
-          const hitResolved = resolveWorld(hit);
-          if (hitResolved) {
-            const distance = hitResolved.position.distanceTo(cameraWorld);
-            const pixels = (hitResolved.radius / Math.max(distance, 1)) * (height / ((camera.fov * Math.PI) / 180));
-            const size = Math.max(Math.min(pixels * 2.2, 220), 22);
-            hover.style.left = `${hoverAt.x}px`;
-            hover.style.top = `${hoverAt.y}px`;
-            hoverBox.style.width = `${size}px`;
-            hoverBox.style.height = `${size}px`;
-            text(hoverName, hitResolved.name);
-            show(hover, true);
-          }
+        const hit = controls.flying ? null : hooks.pickAt(hoverAt.x, hoverAt.y);
+        hoverKey = hit?.key ?? null;
+        // Marked where the thing is, not where the cursor is, so what a click
+        // would take is plain before it is made.
+        const spot = hit && hooks.placeOfPick(hit, width, height);
+        if (spot) {
+          const size = Math.max(Math.min(spot.radiusPx * 2.2, 220), 22);
+          hover.style.left = `${spot.x}px`;
+          hover.style.top = `${spot.y}px`;
+          hoverBox.style.width = `${size}px`;
+          hoverBox.style.height = `${size}px`;
+          text(hoverName, hit.name ?? '');
+          show(hover, true);
         } else {
           show(hover, false);
         }
@@ -1612,7 +1593,6 @@ export function createExplorerUI(config) {
   buildBookmarks();
   syncDisplay();
   syncRail();
-  setCameraMode('orbit');
 
   /**
    * Pushes the saved options into the renderer, so there is one direction of
@@ -1637,6 +1617,7 @@ export function createExplorerUI(config) {
   return {
     frame,
     syncCamera,
+    notice,
     applyViewPrefs,
     prefs,
     shortcuts,

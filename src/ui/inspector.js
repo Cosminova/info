@@ -472,17 +472,14 @@ export function createInspector({ onAction }) {
    * There were eight of these and three were duplicates: `follow` ran the same
    * two lines as `orbit`, and `center` the same one as `target`. So a reader
    * comparing "Orbit", "Follow", "Center" and "Set target" was looking for
-   * distinctions that were not there, and the button that never lit up was the
-   * one whose mode the camera could never be in. Five actions, each doing
+   * distinctions that were not there. Four actions, each doing
    * something the others do not, and each saying so on hover.
    */
   const ACTIONS = [
-    ['goto', 'Go to', 'Travel there, then hold an orbit around it'],
-    ['orbit', 'Orbit', 'Swing around it from where you already are, without travelling'],
-    ['track', 'Track', 'Fly with W A S D while this stays centred in the view'],
+    ['goto', 'Go to', 'Travel there. Flying free, you arrive still flying free'],
+    ['orbit', 'Orbit', 'Go into orbit around it, whatever mode you are in'],
     ['land', 'Land', 'Drop all the way to the surface and stand on it'],
     ['onboard', 'View from spacecraft', 'Ride along and look out from the craft itself'],
-    ['target', 'Select only', 'Make this the target and read its figures, without moving the camera'],
   ];
   const buttons = new Map();
   const actionRow = el('div', { class: 'obj-actions' }, ACTIONS.map(([id, label, tip]) => {
@@ -553,10 +550,9 @@ export function createInspector({ onAction }) {
     },
 
     /** Landing only makes sense on something with a surface. */
-    setCapabilities({ canLand, canFollow, canRide, riding }) {
+    setCapabilities({ canLand, canRide, riding }) {
       css(buttons.get('land'), 'is-hidden', false);
       buttons.get('land').disabled = !canLand;
-      buttons.get('track').disabled = !canFollow;
       const onboard = buttons.get('onboard');
       css(onboard, 'is-hidden', !canRide);
       css(onboard, 'is-active', Boolean(riding));
@@ -565,7 +561,7 @@ export function createInspector({ onAction }) {
 
     setMode(mode) {
       for (const [id, button] of buttons) {
-        if (id === 'track' || id === 'orbit') css(button, 'is-active', mode === id);
+        if (id === 'orbit') css(button, 'is-active', mode === id);
       }
     },
 

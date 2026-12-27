@@ -2,6 +2,7 @@ import { AdditiveBlending, BufferAttribute, BufferGeometry, Group, LineBasicMate
 import { dateToJulianDay, J2000 } from '../astro.js';
 import { heliocentric, PLANETS } from '../solar.js';
 import { exoOrbit, moonOrbit, orbitPath } from './kepler.js';
+import { moonOffset } from './real-sky.js';
 
 const AU_KM = 149597870.7;
 const SEGMENTS = 360;
@@ -79,6 +80,12 @@ export function createOrbitLines() {
       if (!spec.orbitKm || spec.parent === 'sun') continue;
       const parent = universe.get(spec.parent);
       if (!parent) continue;
+      if (spec.key === 'moon') {
+        const days = dateToJulianDay(date) - J2000;
+        const points = Array.from({ length: SEGMENTS }, (_, k) => moonOffset(days + (k / SEGMENTS - 0.5) * 27.55));
+        solar.push({ line: loop(points, moonMaterial), parentKey: 'earth', frameKey: 'earth' });
+        continue;
+      }
       solar.push({
         line: loop(ellipse(moonOrbit(spec), parent.tilt), moonMaterial),
         parentKey: spec.parent,

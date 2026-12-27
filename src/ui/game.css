@@ -1,0 +1,23 @@
+/* The explorer's in-flight interface, over the base in style.css. */
+
+.notice {
+  position: fixed;
+  left: 50%;
+  bottom: 148px;
+  transform: translateX(-50%);
+  max-width: min(520px, calc(100vw - 40px));
+  padding: 10px 18px;
+  border: 1px solid rgb(255 255 255 / 0.14);
+  border-radius: 999px;
+  background: rgb(9 12 20 / 0.82);
+  color: #eef3ff;
+  font-size: 13px;
+  text-align: center;
+  pointer-events: none;
+  z-index: 60;
+}
+
+.notice[hidden] { display: none; }
+
+#view, .hover-target, .label-layer, .flight-hint, .panel { user-select: none; -webkit-user-select: none; }
+.panel input, .panel textarea { user-select: text; -webkit-user-select: text; }

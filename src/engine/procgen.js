@@ -470,7 +470,7 @@ export function properName(random) {
  * `seed` is the star's identity — its cell and index — so the same point of
  * light always unfolds into the same planets.
  */
-export function inventStarSystem(seed, { absMag, name, world, region, bv }) {
+export function inventStarSystem(seed, { absMag, name, world, region, bv, suffix = '' }) {
   const random = seededRandom(seed || 1);
   const star = starFromMagnitude(random, absMag);
   // A catalogue star has a measured colour, and the star you arrive at has to
@@ -482,7 +482,7 @@ export function inventStarSystem(seed, { absMag, name, world, region, bv }) {
     star.cls = star.radiusSol > 30 ? 'supergiant' : star.radiusSol > 4 && star.teff < 6000 ? 'giant' : star.cls;
     star.spect = spectralType(star.teff, star.cls);
   }
-  const host = name ?? properName(random);
+  const host = `${name ?? properName(random)}${suffix}`;
   const alone = inventPlanetsFor(random, host, star);
   const multiple = multiplicity(seed || 1, host, star, alone);
   return {
@@ -502,6 +502,6 @@ export function inventStarSystem(seed, { absMag, name, world, region, bv }) {
 }
 
 /** A catalogue star the archive lists no planets for, given some. */
-export function inventForCatalogStar(catalogKey, { name, absMag, world, bv }) {
-  return inventStarSystem(hashName(String(catalogKey)), { absMag, name, world, bv, region: 'Milky Way' });
+export function inventForCatalogStar(catalogKey, { name, absMag, world, bv, suffix }) {
+  return inventStarSystem(hashName(String(catalogKey)), { absMag, name, world, bv, region: 'Milky Way', suffix });
 }

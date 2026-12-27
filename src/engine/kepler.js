@@ -18,12 +18,12 @@ export function eccentricAnomaly(meanAnomaly, e) {
   return E;
 }
 
-function place(out, a, e, peri, incl, E) {
+function place(out, a, e, peri, incl, E, sense = 1) {
   const x = a * (Math.cos(E) - e);
   const y = a * Math.sqrt(1 - e * e) * Math.sin(E);
   const u = x * Math.cos(peri) - y * Math.sin(peri);
   const v = x * Math.sin(peri) + y * Math.cos(peri);
-  return out.set(u, v * Math.sin(incl), v * Math.cos(incl));
+  return out.set(u, v * Math.sin(incl), v * Math.cos(incl) * sense);
 }
 
 /**
@@ -31,21 +31,21 @@ function place(out, a, e, peri, incl, E) {
  * @param {import('three').Vector3} out
  * @param {{a: number, e?: number, peri?: number, incl?: number}} orbit km and radians
  */
-export function orbitOffset(out, { a, e = 0, peri = 0, incl = 0 }, meanAnomaly) {
+export function orbitOffset(out, { a, e = 0, peri = 0, incl = 0, sense = 1 }, meanAnomaly) {
   const ecc = Math.min(Math.max(e, 0), 0.97);
   const E = ecc > 1e-6 ? eccentricAnomaly(meanAnomaly, ecc) : meanAnomaly;
-  return place(out, a, ecc, peri, incl, E);
+  return place(out, a, ecc, peri, incl, E, sense);
 }
 
 /**
  * Points round the whole ellipse, spaced evenly in eccentric anomaly so the
  * tight end of an eccentric orbit is not drawn as a corner.
  */
-export function orbitPath({ a, e = 0, peri = 0, incl = 0 }, segments, makeVector) {
+export function orbitPath({ a, e = 0, peri = 0, incl = 0, sense = 1 }, segments, makeVector) {
   const ecc = Math.min(Math.max(e, 0), 0.97);
   const points = [];
   for (let k = 0; k < segments; k++) {
-    points.push(place(makeVector(), a, ecc, peri, incl, (k / segments) * Math.PI * 2));
+    points.push(place(makeVector(), a, ecc, peri, incl, (k / segments) * Math.PI * 2, sense));
   }
   return points;
 }
@@ -69,6 +69,9 @@ export function moonOrbit(spec) {
     e: spec.eccentricity ?? MOON_ECCENTRICITY[spec.key] ?? (periFor(`${spec.key}e`) / (Math.PI * 2)) ** 3 * 0.08,
     peri: periFor(spec.key),
     incl: ((spec.orbitInclDeg ?? spec.inclinationDeg ?? 0) * Math.PI) / 180,
+    // Moons go round the way their planet turns: anticlockwise seen from its
+    // north. Uranus turns backwards about the pole that counts as its north.
+    sense: spec.parent === 'uranus' ? 1 : -1,
   };
 }
 

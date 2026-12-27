@@ -242,7 +242,6 @@ export class OrbitApproachControls {
      * pointing. With tracking on it swings back to the target every frame, so
      * you can fly past something while keeping your eyes on it.
      */
-    this.trackTarget = false;
     /** Return the look offsets to centre when nothing is driving them. */
     this.autoCenter = true;
     /**
@@ -348,15 +347,10 @@ export class OrbitApproachControls {
       this._button = event.button;
       this._moved = 0;
       this.cruise = 0;
-      // Pressing a mouse button is unambiguously taking hold of the view, so an
-      // approach in progress stops there and then. A finger going down is not:
-      // it might be a tap, a long press, or the first of two, and none of those
-      // mean stop. So on touch the flight is left running until the finger
-      // actually moves, which the move handler below sees. Without that, the
-      // second tap of a double tap would kill the approach the first tap had
-      // just started and leave the camera in the gap it was crossing.
-      if (!platform.touch) this._flight = null;
-      else this._touchDown(event);
+      // A press or a drag does not end an approach in progress: a stray click
+      // used to leave the camera hanging in the gap it was crossing. Movement
+      // keys, the wheel and Escape do.
+      if (platform.touch) this._touchDown(event);
     });
     dom.addEventListener('pointermove', (event) => {
       const previous = this._pointers.get(event.pointerId);
@@ -374,10 +368,10 @@ export class OrbitApproachControls {
       // A press that travels is a drag, and a drag must not also open a menu
       // under the finger when it is half a second old.
       if (this._pressTimer && this._moved > LONG_PRESS_SLOP) this._cancelLongPress();
-      // The moment a finger moves it is a grab, so the approach the mouse path
-      // ends on pointerdown ends here instead. It has to end before the drag
-      // below touches yaw or pitch, which the flight would otherwise overwrite.
-      if (platform.touch && this._flight) this._flight = null;
+      if (this._flight) {
+        this._lastDrag.set(0, 0);
+        return;
+      }
 
       if (this._pointers.size === 2) {
         // Two pointers at once is a pinch and nothing else when there is a
@@ -471,7 +465,7 @@ export class OrbitApproachControls {
           this.zoomBy(event.ctrlKey ? event.deltaY * 0.014 : event.deltaY * 0.0028);
           return;
         }
-        this._flight = null;
+        this._endFlight();
         this.cruise = 0;
         // Chrome and Firefox report a trackpad pinch as a wheel with ctrlKey
         // set, in small steps where a hundred is about one e-fold of scale.
@@ -494,7 +488,7 @@ export class OrbitApproachControls {
     let gestureScale = 1;
     dom.addEventListener('gesturestart', (event) => {
       event.preventDefault();
-      this._flight = null;
+      this._endFlight();
       this.cruise = 0;
       gestureScale = event.scale || 1;
     });
@@ -512,6 +506,12 @@ export class OrbitApproachControls {
       const tag = event.target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || event.target?.isContentEditable) return;
       this._keys.add(event.code);
+      // Space climbs while moving about, and must not also press whichever
+      // button was clicked last.
+      if (event.code === 'Space' && this.steering) {
+        event.preventDefault();
+        if (document.activeElement !== document.body) document.activeElement?.blur?.();
+      }
       if (event.code === 'BracketLeft' || event.code === 'BracketRight') {
         const factor = event.code === 'BracketRight' ? 1.6 : 1 / 1.6;
         if (this.mode === 'walk') this.walkSpeed = clamp(this.walkSpeed * factor, 0.001, 5);
@@ -530,6 +530,7 @@ export class OrbitApproachControls {
     });
     window.addEventListener('keyup', (event) => {
       this._keys.delete(event.code);
+      if (event.code === 'Space' && this.steering) event.preventDefault();
     });
     // A key still down when the window loses focus never gets its keyup, and
     // the camera would go on thrusting in that direction indefinitely — which
@@ -552,6 +553,11 @@ export class OrbitApproachControls {
   setInput(code, active) {
     if (active) this._keys.add(code);
     else this._keys.delete(code);
+  }
+
+  /** True in the modes where keys move the camera, Space among them. */
+  get steering() {
+    return this.mode === 'roam' || this.mode === 'fly' || this.mode === 'walk';
   }
 
   /** Release every movement input. Used when the controls go out of view. */
@@ -606,7 +612,7 @@ export class OrbitApproachControls {
    * Stand on the target where the camera is now and walk from there, facing
    * the way the camera was facing.
    */
-  startWalk({ descend = false } = {}) {
+  startWalk({ descend = false, offset = null } = {}) {
     if (this.mode === 'roam') this.stopRoam();
     this._flight = null;
     this._descent = null;
@@ -617,7 +623,12 @@ export class OrbitApproachControls {
     this.pitchVelocity = 0;
     this.zoomVelocity = 0;
     const inverse = this.walkFrame ? this._walkFrameInverse.copy(this.walkFrame).invert() : null;
-    const up = this.walkLocal.subVectors(this.worldPosition, this.targetPosition);
+    // `offset` is the camera from the target's centre where the app knows it
+    // exactly; far from home the difference of two positions does not.
+    const up = this.walkLocal;
+    if (offset) up.copy(offset);
+    else if (this.originKey !== null && this.originKey === this.targetKey) up.copy(this.originOffset);
+    else up.subVectors(this.worldPosition, this.targetPosition);
     const altitudeKm = up.length() - this.targetRadius;
     // Where the camera is now, in the same frame the landing point ends up in,
     // for a descent that starts from here rather than a cut to the ground.
@@ -625,14 +636,11 @@ export class OrbitApproachControls {
     const fromPitch = Math.asin(clamp(this._forward.dot(from), -1, 1));
     if (inverse) from.applyQuaternion(inverse);
     from.divide(this.walkAxisScale).normalize();
-    // Land where the crosshair is: the first point the view ray meets the
-    // sphere. Looking past the limb there is nothing to aim at, so then it is
-    // the ground straight below.
-    const f = this._forward;
-    const b = up.dot(f);
-    const c = up.lengthSq() - this.targetRadius * this.targetRadius;
-    const disc = b * b - c;
-    if (c > 0 && disc > 0 && -b - Math.sqrt(disc) > 0) up.addScaledVector(f, -b - Math.sqrt(disc));
+    // Land where the crosshair is. The ray is followed in the frame the terrain
+    // is built in, where the ground is a unit sphere with relief on it, and met
+    // again at the height of the ground it found until the two agree. Looking
+    // past the limb there is nothing to aim at, so then it is straight below.
+    this._aimAtGround(up, inverse);
     if (up.lengthSq() < 1e-18) up.set(0, 1, 0);
     up.normalize();
     this.walkGroundEpoch = (this.walkGroundEpoch ?? 0) + 1;
@@ -683,6 +691,40 @@ export class OrbitApproachControls {
       this.walkHeadingLocal.addScaledVector(from, -this.walkHeadingLocal.dot(from)).normalize();
       this.walkPitch = this._descent.fromPitch;
     }
+  }
+
+  /** Moves `up`, the camera's offset from the body, to where the view ray meets its ground. */
+  _aimAtGround(up, inverse) {
+    const eye = (this._aimEye ??= new Vector3()).copy(up);
+    const ray = (this._aimRay ??= new Vector3()).copy(this._forward);
+    if (inverse) {
+      eye.applyQuaternion(inverse);
+      ray.applyQuaternion(inverse);
+    }
+    eye.divide(this.walkAxisScale);
+    ray.divide(this.walkAxisScale).normalize();
+    const spot = (this._aimSpot ??= new Vector3());
+    const b = eye.dot(ray);
+    let height = 0;
+    let met = false;
+    for (let i = 0; i < 6; i++) {
+      const shell = this.targetRadius + height;
+      const c = eye.lengthSq() - shell * shell;
+      const disc = b * b - c;
+      if (disc <= 0) break;
+      // From under the round sphere, in a basin, the far side of the shell is
+      // the ground ahead only when looking down at it.
+      const t = c > 0 ? -b - Math.sqrt(disc) : 0;
+      if (t < 0) break;
+      spot.copy(eye).addScaledVector(ray, t);
+      met = true;
+      const ground = this.groundHeightAt?.(this._lookAt.copy(spot).normalize());
+      if (!Number.isFinite(ground) || Math.abs(ground - height) < 0.0005) break;
+      height = ground;
+    }
+    if (!met) return;
+    up.copy(spot).multiply(this.walkAxisScale);
+    if (inverse) up.applyQuaternion(this.walkFrame);
   }
 
   /** True while the camera is still coming down to stand on the ground. */
@@ -1116,7 +1158,8 @@ export class OrbitApproachControls {
       // centre, so a notch a few kilometres up is not the whole way down.
       const above = Math.max(this.distanceRadii - this.minDistanceRadii, 0.001 / Math.max(this.targetRadius, 1e-9));
       if (amount < 0 && above * this.targetRadius < 0.02 && this.canWalk?.()) {
-        this.startWalk();
+        if (this.onWalk) this.onWalk();
+        else this.startWalk();
         return;
       }
       this.distanceRadii = clamp(this.minDistanceRadii + above * Math.exp(amount * 1.4), this.minDistanceRadii, ceiling);
@@ -1174,8 +1217,21 @@ export class OrbitApproachControls {
    * knows it exactly, as it does between two bodies of one system; otherwise
    * it is the difference of the two positions.
    */
-  flyTo(key, { distanceRadii = 3.2, duration = 2800, worldFrom, targetFrom, radiusFrom, arriveFrom, startOffset } = {}) {
+  flyTo(key, { distanceRadii = 3.2, duration = 2800, worldFrom, targetFrom, radiusFrom, arriveFrom, startOffset, arriveMode = 'orbit', onArrive = null } = {}) {
     const from = worldFrom ?? this.worldPosition;
+    // The view turns from where it was looking to face the way it is going,
+    // whatever mode it set out in, rather than cutting to it.
+    const fromView = this.camera.quaternion.clone();
+    // A flight belongs to no mode; the one asked for starts on arrival. Left in
+    // the one it set out from, the app went on treating it as roaming near the
+    // body it was leaving, and handed the camera back to it.
+    this.mode = 'orbit';
+    this._descent = null;
+    this.yawVelocity = 0;
+    this.pitchVelocity = 0;
+    this.zoomVelocity = 0;
+    this.lookYaw = 0;
+    this.lookPitch = 0;
     this._flight = {
       startOffset: startOffset?.clone() ?? new Vector3().subVectors(from, targetFrom ?? this.targetPosition),
       key,
@@ -1191,7 +1247,23 @@ export class OrbitApproachControls {
       arriveFrom: arriveFrom?.clone() ?? null,
       start: performance.now(),
       duration,
+      fromView,
+      arriveMode,
+      onArrive,
     };
+  }
+
+  /** The mode the flight in progress will end in, or null when there is none. */
+  get arriveMode() {
+    return this._flight?.arriveMode ?? null;
+  }
+
+  /** Stop an approach where it is, in the mode it would have ended in. */
+  _endFlight() {
+    const flight = this._flight;
+    if (!flight) return;
+    this._flight = null;
+    if (flight.arriveMode === 'roam') this.startRoam();
   }
 
   get flying() {
@@ -1200,7 +1272,7 @@ export class OrbitApproachControls {
 
   /** Abandon an approach in progress and hold wherever the camera got to. */
   stopFlight() {
-    this._flight = null;
+    this._endFlight();
     this.cruise = 0;
   }
 
@@ -1301,8 +1373,8 @@ export class OrbitApproachControls {
     const strafe =
       (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) +
       (keys.has('KeyA') || keys.has('ArrowLeft') ? -1 : 0);
-    const rise = (keys.has('KeyE') ? 1 : 0) + (keys.has('KeyQ') ? -1 : 0);
-    const run = keys.has('ShiftLeft') || keys.has('ShiftRight') ? 10 : 1;
+    const rise = (keys.has('KeyE') || keys.has('Space') ? 1 : 0) + (keys.has('KeyQ') ? -1 : 0);
+    const run = keys.has('KeyZ') || keys.has('ShiftLeft') || keys.has('ShiftRight') ? 10 : 1;
     // Coming down, the keys only cut the descent short.
     if (this._descent) this._stepDescent(dt, Boolean(thrust || strafe || rise));
     if (this._descent) return this._walkView();
@@ -1414,7 +1486,11 @@ export class OrbitApproachControls {
     const strafe =
       (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) +
       (keys.has('KeyA') || keys.has('ArrowLeft') ? -1 : 0);
-    const rise = (keys.has('KeyE') ? 1 : 0) + (keys.has('KeyQ') ? -1 : 0);
+    const rise = (keys.has('KeyE') || keys.has('Space') ? 1 : 0)
+      + (keys.has('KeyQ') || keys.has('ShiftLeft') || keys.has('ShiftRight') ? -1 : 0);
+    // Space and Shift are flying keys. In an orbit Space is the clock's and
+    // Shift is held for looking around, so neither sets the camera off.
+    if (this.mode === 'orbit' && !keys.has('KeyE') && !keys.has('KeyQ') && !thrust && !strafe) return;
     const pressed = Boolean(thrust || strafe || rise);
     const velocity = (this._flyVelocity ??= new Vector3());
     // Coasting only means something while flying freely; an orbit, a walk or
@@ -1433,15 +1509,22 @@ export class OrbitApproachControls {
       // left the ground. The app notices by watching the flag.
       if (this.riding) this.setRiding(false);
 
-      // Thrusting is what turns an orbit into a flight, but it must not drag a
-      // roaming camera back onto a tether it was deliberately let off.
-      if (this.mode !== 'roam') this.mode = 'fly';
+      // Thrusting turns an orbit into free flight. Round a spacecraft it stays
+      // tied to the craft, which is moving at kilometres a second.
       this._flight = null;
+      if (this.mode !== 'roam') {
+        if (this.bodyFrame) this.mode = 'fly';
+        else this.startRoam();
+      }
     }
     // Held, the thrust builds: a tap nudges, a few seconds' hold is ten times
     // the set pace, so one key crosses a room or a solar system alike.
     this._flyHold = pressed ? Math.min((this._flyHold ?? 0) + dt / 4, 1) : 0;
-    const boost = (keys.has('ShiftLeft') || keys.has('ShiftRight') ? 4 : 1) * (1 + 9 * this._flyHold * this._flyHold);
+    // Out between the stars it goes on building after that, or the next arm of
+    // the galaxy is ten minutes away.
+    const open = this.mode === 'roam' && this.roamReferenceKm > 3e11;
+    this._flyLong = pressed && open && this._flyHold >= 1 ? Math.min((this._flyLong ?? 0) + dt / 8, 1) : 0;
+    const boost = (keys.has('KeyZ') ? 5 : 1) * (1 + 9 * this._flyHold * this._flyHold) * 40 ** this._flyLong;
     const scale =
       this.mode === 'roam'
         ? Math.max(this.roamReferenceKm, 0.3) * this.flySpeed
@@ -1538,6 +1621,7 @@ export class OrbitApproachControls {
       if (t >= 1) {
         this._flight = null;
         this.mode = 'orbit';
+        this._arrived = flight;
       }
     }
 
@@ -1714,10 +1798,6 @@ export class OrbitApproachControls {
       // correct rather than a bug: you are looking at the underside of the
       // orbit, and the view is upside down in world terms because you are.
       this._right.set(-Math.cos(this.yaw), 0, Math.sin(this.yaw));
-      // Roaming aims the forward vector along the bearing rather than back down
-      // it, which reverses the handedness of the frame built from it: without
-      // this the horizon comes out level but the sky is underneath you.
-      if (this.mode === 'roam') this._right.negate();
       if (this.bodyFrame) this._right.applyQuaternion(this.bodyFrame);
       this._right.addScaledVector(forward, -this._right.dot(forward));
       if (this._right.lengthSq() < 1e-8) this._right.set(1, 0, 0);
@@ -1763,20 +1843,7 @@ export class OrbitApproachControls {
 
     this._applyKeys(dt);
 
-    // Tracking, applied after the keys so a frame of thrust cannot leave the
-    // target off-centre. Only meaningful in free flight: an orbit camera is
-    // already pointed at what it is orbiting.
-    if (this.trackTarget && this.mode === 'fly' && !flight && !this.earthView) {
-      forward.subVectors(this.targetPosition, this.worldPosition);
-      if (forward.lengthSq() < 1e-12) forward.set(0, 0, 1);
-      forward.normalize();
-      this._right.crossVectors(this._lookAt.set(0, 1, 0), forward);
-      if (this._right.lengthSq() < 1e-8) this._right.set(1, 0, 0);
-      else this._right.normalize();
-      this._up.crossVectors(forward, this._right).normalize();
-      this.lookYaw = 0;
-      this.lookPitch = 0;
-    } else if (this.autoCenter && this.mode === 'orbit' && !flight && !this.earthView && !this.riding && !this._dragging) {
+    if (this.autoCenter && this.mode === 'orbit' && !flight && !this.earthView && !this.riding && !this._dragging) {
       // Ease the look offsets back to centre so an orbit view recovers from a
       // shift-drag instead of staying permanently askew.
       const pull = Math.pow(0.86, dt * 60);
@@ -1794,5 +1861,21 @@ export class OrbitApproachControls {
     this.camera.position.set(0, 0, 0);
     this.camera.up.copy(this._up);
     this.camera.lookAt(this._lookAt.copy(forward));
+    if (flight) {
+      const turn = clamp((performance.now() - flight.start) / Math.min(flight.duration * 0.4, 1300), 0, 1);
+      if (turn < 1) {
+        const to = this._quat.copy(this.camera.quaternion);
+        this.camera.quaternion.slerpQuaternions(flight.fromView, to, turn * turn * (3 - 2 * turn));
+        // Whatever takes over mid-turn starts from the view as it was drawn.
+        this._forward.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
+        this._up.set(0, 1, 0).applyQuaternion(this.camera.quaternion);
+      }
+    }
+    if (this._arrived) {
+      const { arriveMode, onArrive } = this._arrived;
+      this._arrived = null;
+      if (arriveMode === 'roam') this.startRoam();
+      onArrive?.();
+    }
   }
 }

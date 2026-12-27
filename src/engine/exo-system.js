@@ -151,6 +151,7 @@ export function specFromPlanet(entry, described, hostKey) {
     groundRelief: gaseous ? 0 : 1,
     // Plants, in the colour their star would give them, or no more than a stain
     // of microbes; the same land is green from orbit and grass underfoot.
+    gaseous: gaseous || undefined,
     groundLife: gaseous || airless || gliese12b ? undefined : lifeOnLand(described),
     testWorld: gliese12b,
     fixedSeaLevel: gliese12b,

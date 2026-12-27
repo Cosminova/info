@@ -44,7 +44,8 @@ const MEASURED_GEOLOGY = {
     // Rather over half the northern basin is under fill, which leaves the margins
     // standing as the cratered, partly drowned ground they are.
     flood: { coverage: 0.34, fill: 0.55, wrinkle: 0.11, softness: 0.3 },
-    rift: { coverage: 0.13, frequency: 2.6, depth: 7.0, width: 0.055 },
+    // No invented rift: Valles Marineris is in the photographs, and a second
+    // one ran right round the planet as a pair of parallel lines.
     volcano: { coverage: 0.1, frequency: 4.6, height: 26.0, density: 0.34 },
   },
 

@@ -360,6 +360,7 @@ const NEBULA_FRAGMENT = /* glsl */ `
   uniform vec3 uSeed;
   uniform vec3 uAxis;
   uniform float uBright;
+  uniform float uSky;
   uniform float uCavity;
   uniform float uBipolar;
   uniform float uShape;
@@ -501,8 +502,9 @@ const NEBULA_FRAGMENT = /* glsl */ `
       return vec4(uColA * dust * lit * 2.2, dust * 0.6);
     }
     // Dark nebula: cold dust and nothing to light it but a faint glow at the edge.
-    float dust = smoothstep(0.36, 0.62, f) * body;
-    float rim = smoothstep(0.4, 0.62, f) - smoothstep(0.62, 0.8, f);
+    // Ragged and soft: thick in the middle, thinning to wisps, never an edge.
+    float loose = smoothstep(1.0, 0.25, rw);
+    float dust = smoothstep(0.3, 0.85, f + 0.16 * loose - 0.06) * body * (0.25 + 0.75 * loose);
     if (uShape > 0.5) {
       // The edge of a dark cloud against the glowing sheet of gas beyond
       // it, with a column of its dust standing up into the glow: what makes
@@ -519,7 +521,10 @@ const NEBULA_FRAGMENT = /* glsl */ `
       float edge = (smoothstep(0.0, 0.08, dark) - smoothstep(0.08, 0.3, dark)) * body;
       return vec4(uColB * (glow * 3.0 + edge * 1.2), dark * 30.0 + dust * 0.5);
     }
-    return vec4(uColB * rim * body * 0.12, dust * 9.0);
+    // Starlight from all round is scattered in it, so close to it is brown, not
+    // black, and paler where it is thin enough for the light to get through.
+    float thin = texture(uNoise, q * 2.3 + 5.0).r;
+    return vec4(mix(vec3(0.052, 0.034, 0.024), vec3(0.11, 0.075, 0.055), thin) * dust * 3.4, dust * 3.4);
   }
 
   vec4 sampleCloud(vec3 p) {
@@ -545,7 +550,7 @@ const NEBULA_FRAGMENT = /* glsl */ `
       if (float(i) >= uSteps) break;
       vec3 p = uCamera + rd * (t0 + (float(i) + jitter) * dt);
       vec4 s = sampleCloud(p);
-      colour += transmit * s.rgb * dt * uBright;
+      colour += transmit * s.rgb * dt * (uType > 4.5 && uShape < 0.5 ? 1.0 : uBright);
       transmit *= exp(-s.a * dt);
       if (transmit < 0.01) break;
     }
@@ -555,11 +560,20 @@ const NEBULA_FRAGMENT = /* glsl */ `
     colour *= 1.35 / (1.0 + 0.6 * peak);
     // A cloud drawn faint because it is small on the sky is dimmed as a
     // whole, its dust included; only a dark nebula is meant to be a hole.
-    float cover = uType > 4.5 ? 1.0 : clamp(uBright * 2.0, 0.03, 1.0);
-    gl_FragColor = vec4(colour, (1.0 - transmit) * cover);
+    // Even that lets some of the sky behind it through, more from far off.
+    float cover = clamp(uBright * 2.0, 0.03, 1.0);
+    if (uType > 4.5) {
+      cover = mix(0.62, 0.9, clamp(uBright * 1.4, 0.0, 1.0));
+      if (uShape < 0.5) colour *= cover;
+    }
+    // Behind a daytime sky there is nothing to see it against.
+    gl_FragColor = vec4(colour * uSky, (1.0 - transmit) * cover * uSky);
     #include <logdepthbuf_fragment>
   }
 `;
+
+/** How much of the night sky shows, 1 in space to 0 under full daylight. Shared by every cloud. */
+const SKY = { value: 1 };
 
 /**
  * Adds and removes an object's group from the scene as it comes into and out
@@ -631,6 +645,7 @@ class Nebula extends Shown {
         uSeed: { value: new Vector3(rnd() * 8, rnd() * 8, rnd() * 8) },
         uAxis: { value: axis },
         uBright: { value: 1 },
+        uSky: SKY,
         uCavity: { value: spec.cavity ?? 0.4 },
         uBipolar: { value: spec.bipolar ?? 0 },
         uShape: { value: spec.shape ?? 0 },
@@ -1275,7 +1290,8 @@ export function createDeepObjects(catalogue = {}) {
      * @param {object} o
      * @param {(group: Group, world: Vector3) => void} o.place floating-origin placement
      */
-    update({ cameraWorld, cameraQuaternion, place, time, pixelsPerRadian, pixelRatio, exposure = 1, steps = 48, visible = true }) {
+    update({ cameraWorld, cameraQuaternion, place, time, pixelsPerRadian, pixelRatio, exposure = 1, steps = 48, visible = true, sky = 1 }) {
+      SKY.value = sky;
       group.visible = visible;
       if (!visible) return;
       clusterMaterial.uniforms.uPixelRatio.value = pixelRatio;

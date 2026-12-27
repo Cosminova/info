@@ -5,6 +5,7 @@ import { BODIES, SUN } from './bodies-data.js';
 import { MOONS } from './moons-data.js';
 import { isLocked } from './figures.js';
 import { moonOrbit, orbitOffset } from './kepler.js';
+import { meridianAngle, moonLongitude, moonOffset, poleFrame } from './real-sky.js';
 
 /**
  * Where everything is, in kilometres, in a right-handed world frame with
@@ -18,11 +19,15 @@ import { moonOrbit, orbitOffset } from './kepler.js';
 const AU_KM = 149597870.7;
 const eclipticToWorld = (x, y, z, out) => out.set(x, z, -y);
 
-/** Rotation carrying ecliptic north onto a body's own spin axis. */
+/**
+ * Rotation carrying ecliptic north onto a body's own spin axis. Tipped away
+ * from the reader: the Earth's north leans towards the summer solstice, +y in
+ * the ecliptic and so -Z here. The other way round the seasons were reversed.
+ */
 function axisTiltQuaternion(tiltDeg, nodeDeg = 0) {
   const q = new Quaternion();
   const node = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), nodeDeg * DEG);
-  const tilt = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), tiltDeg * DEG);
+  const tilt = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), -tiltDeg * DEG);
   return q.copy(node).multiply(tilt);
 }
 
@@ -35,7 +40,7 @@ export class Universe {
         position: new Vector3(),
         // Orientation of the body's rotating frame relative to the world.
         orientation: new Quaternion(),
-        tilt: axisTiltQuaternion(spec.tiltDeg ?? 0),
+        tilt: poleFrame(spec.key) ?? axisTiltQuaternion(spec.tiltDeg ?? 0),
         spinAngle: 0,
       });
     };
@@ -98,16 +103,24 @@ export class Universe {
       const parent = this.states.get(spec.parent);
       if (!parent) continue;
 
-      const angle = (daysSinceEpoch / spec.orbitDays) * 2 * Math.PI;
-      orbitOffset(this._tmp, moonOrbit(spec), angle);
+      if (spec.key === 'moon') {
+        state.position.copy(parent.position).add(moonOffset(daysSinceEpoch, this._tmp));
+        continue;
+      }
+      const orbit = moonOrbit(spec);
+      const longitude = moonLongitude(spec.key, daysSinceEpoch);
+      const angle = longitude === null
+        ? (daysSinceEpoch / spec.orbitDays) * 2 * Math.PI
+        : longitude - orbit.peri;
+      orbitOffset(this._tmp, orbit, angle);
       // Orbit follows the parent's equator, so inherit the parent's tilt.
       this._tmp.applyQuaternion(parent.tilt);
       state.position.copy(parent.position).add(this._tmp);
     }
 
-    // Spin. Earth is tied to sidereal time so that noon really is noon; the
-    // others use their rotation period from an arbitrary epoch phase, since
-    // their prime meridians carry no meaning for the viewer.
+    // Spin. Earth is tied to sidereal time so that noon really is noon, and
+    // the planets to their measured prime meridians; whatever has neither turns
+    // at its own rate from an arbitrary start.
     //
     // Tidally locked moons are the exception, and there is nothing arbitrary
     // about them: they keep one face towards their parent for ever. An arbitrary
@@ -127,7 +140,11 @@ export class Universe {
       const period = spec.rotationHours ?? 0;
       let angle;
       if (spec.key === 'earth') {
-        angle = greenwichMeanSiderealTime(jd) * DEG;
+        // The body's longitude zero is on -X, half a turn from where sidereal
+        // time is counted, and that is from the equinox of the day, not J2000's.
+        angle = (greenwichMeanSiderealTime(jd) - 1.2812 * T) * DEG + Math.PI;
+      } else if (meridianAngle(spec.key, daysSinceEpoch) !== null) {
+        angle = meridianAngle(spec.key, daysSinceEpoch);
       } else if (period !== 0) {
         angle = ((daysSinceEpoch * 24) / period) * 2 * Math.PI;
       } else {
@@ -157,7 +174,9 @@ export class Universe {
     const x = this._lockX.subVectors(state.position, parent.position).normalize();
     // Spin axis, which for a locked moon is normal to its orbit and so follows
     // the parent's equator.
-    const up = this._lockY.set(0, 1, 0).applyQuaternion(parent.tilt);
+    const up = this._lockY.set(0, 1, 0);
+    // The Moon's axis stands within two degrees of the ecliptic's.
+    if (state.spec.key !== 'moon') up.applyQuaternion(parent.tilt);
 
     // Orthogonalise, because the parent does not generally sit exactly in the
     // moon's equatorial plane and a basis has to be square. Taken in this order

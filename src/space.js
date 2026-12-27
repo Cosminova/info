@@ -1212,7 +1212,13 @@ function arrivalDirection(resolved, distanceRadii, out) {
   return onCone(toLight, 0.56, sideways, out);
 }
 
-function selectTarget(key, { fly = false, duration = 3200 } = {}) {
+/**
+ * `mode` is what the camera is in on arrival. Left out, someone flying free
+ * stays flying free and everyone else ends up in orbit.
+ */
+function selectTarget(key, { fly = false, duration = 3200, mode = null, onArrive = null, from = null } = {}) {
+  const roaming = controls.mode === 'roam' || controls.arriveMode === 'roam';
+  if (fly && ship.active) setShip(false);
   if (fly) setViewFromEarth(false);
   // Arriving somewhere new means loading its terrain and textures, and those
   // frames are slow for reasons the quality level cannot fix. Measuring them
@@ -1288,10 +1294,13 @@ function selectTarget(key, { fly = false, duration = 3200 } = {}) {
     } else if (resolved.kind === 'body') {
       arriveFrom = arrivalDirection(resolved, distanceRadii, tmpVector);
     }
+    if (from) arriveFrom = tmpVector.copy(from);
     // From a planet to its own moon the camera's offset from the moon is
     // known exactly; from two absolute positions far from home it is not.
     const startOffset = cameraFrame.relative(tmpArrivalC, key)?.negate() ?? undefined;
-    controls.flyTo(key, { distanceRadii, duration, arriveFrom, startOffset });
+    controls.flyTo(key, {
+      distanceRadii, duration, arriveFrom, startOffset, onArrive, arriveMode: mode ?? (roaming ? 'roam' : 'orbit'),
+    });
   } else {
     controls.setTarget(key, resolved.position, resolved.radius, {
       keepCamera: false,
@@ -1299,6 +1308,9 @@ function selectTarget(key, { fly = false, duration = 3200 } = {}) {
     });
   }
 }
+
+/** The survey, cluster or generated star each destination was made from. */
+const starPoints = new Map();
 
 function unloadExo() {
   if (!exoSystem) return;
@@ -1323,6 +1335,11 @@ function maybeLoadExo(key) {
   if (exoSystem?.system.host === system.host) return;
   unloadExo();
   exoSystem = new ExoSystem(system);
+  // The point that stood for this star in the sky gives way to the star.
+  const point = starPoints.get(key) ?? starPoints.get(`star:${system.host}`);
+  if (point?.kind === 'gen') cosmos.hideStar(point.seed);
+  else if (point?.kind === 'gaia') gaia?.hide(point.index);
+  else if (point?.kind === 'member') deepObjects.hideStar(point);
   extras.add(exoSystem.star.group);
   if (exoSystem.companion) extras.add(exoSystem.companion.star.group);
   if (exoSystem.companion?.twin) extras.add(exoSystem.companion.twin.star.group);
@@ -1630,26 +1647,79 @@ function formatAu(au) {
 }
 
 controls.onClick = (x, y) => {
-  const hit = pickNamed(x, y);
-  const dot = pickDot(x, y);
-  // A named thing wins a near tie: a craft marker drawn over a bright star is
-  // the craft being clicked.
-  // A cloud or a cluster is all round its own stars, so once it is big enough
-  // to aim between them its stars come first. Small, it is the thing meant.
-  const cloud = hit && dot && /^(neb|cl):/.test(hit.key);
-  const around = cloud && hit.px > 60
-    && ['member', 'gen', 'hyg', 'gaia'].includes(dot.dot.kind);
-  const speck = cloud && hit.px <= 60 && dot.dot.kind === 'member';
-  if (dot && !speck && (!hit || around || dot.score < hit.score - 2)) {
-    const key = destinationForDot(dot.dot);
-    if (key) selectTarget(key, { fly: true });
-    return;
-  }
-  if (hit) selectTarget(hit.key, { fly: true });
+  const hit = pickAt(x, y);
+  const key = hit && keyOfPick(hit);
+  if (key) selectTarget(key, { fly: true });
 };
 
-controls.canWalk = () =>
-  !state.viewFromEarth && !state.riding && resolveWorld(state.target)?.kind === 'body' && Boolean(surfaceOf(state.target));
+/** A world with ground to stand on. Gas giants and stars have none. */
+function walkable(key) {
+  const resolved = resolveWorld(key);
+  const spec = resolved?.spec;
+  if (resolved?.kind !== 'body' || !spec || key === 'sun') return false;
+  return !(spec.gaseous || (spec.banding ?? 0) > 0 || spec.radiusKm > 20000);
+}
+
+controls.canWalk = () => !state.viewFromEarth && !state.riding && walkable(state.target) && Boolean(surfaceOf(state.target));
+controls.onWalk = () => {
+  beginWalk(state.target);
+  ui?.syncCamera?.();
+};
+
+/**
+ * Stand on a world: the one asked for, or whatever is under the crosshair, or
+ * failing that the nearest. Lands where the crosshair points when it is close
+ * enough to aim at, and flies there first when it is not.
+ */
+function beginWalk(wanted = null) {
+  if (state.viewFromEarth) setViewFromEarth(false);
+  if (state.riding) setRiding(null);
+  if (ship.active) setShip(false);
+  const aimed = wanted ?? pointerOcclusion(0, 0).key;
+  const key = aimed ?? nearestObject(true)?.key ?? state.target;
+  const resolved = resolveWorld(key);
+  if (!resolved) return false;
+  if (!walkable(key)) {
+    ui?.notice?.(resolved.kind === 'body'
+      ? `${resolved.name} is a gas giant: there is no ground to walk on.`
+      : `There is no ground to walk on at ${resolved.name}.`);
+    return false;
+  }
+  if (BODY_BY_KEY.has(key)) ensurePlanet(key);
+  const offset = cameraLocalIn(resolved.position, key, new Vector3());
+  if (!surfaceOf(key) || offset.length() > resolved.radius * 40) {
+    selectTarget(key, { fly: true, mode: 'orbit', onArrive: () => { beginWalk(key); ui?.syncCamera?.(); } });
+    return true;
+  }
+  controls.stopFlight();
+  controls.stopRoam();
+  if (state.target !== key) {
+    state.target = key;
+    controls.setTarget(key, resolved.position, resolved.radius, { keepCamera: true });
+  }
+  useWalkFrame(surfaceOf(key));
+  controls.startWalk({ descend: true, offset });
+  return true;
+}
+
+/** Back into orbit, round whatever the camera is nearest to now. */
+function orbitNearest() {
+  if (ship.active) setShip(false);
+  if (state.viewFromEarth) {
+    selectTarget('earth', { fly: true, mode: 'orbit' });
+    return;
+  }
+  if (state.riding) setRiding(null);
+  const near = nearestObject();
+  if (!near) return;
+  const key = near.key ?? registerStar(near.star);
+  if (controls.mode === 'orbit' && !controls.flying && state.target === key) return;
+  const resolved = resolveWorld(key);
+  if (!resolved) return;
+  // Straight up from where you are, so the ground you were on is below you.
+  const up = resolved.kind === 'body' ? cameraLocalIn(resolved.position, key, new Vector3()) : null;
+  selectTarget(key, { fly: true, mode: 'orbit', from: up, duration: 2600 });
+}
 
 /**
  * Applies one row of the options table to the scene.
@@ -1746,6 +1816,12 @@ ui = createExplorerUI({
   resolveWorld,
   hooks: {
     selectTarget: (key, options) => selectTarget(key, options),
+    orbitNearest,
+    beginWalk,
+    walkable,
+    pickAt,
+    keyOfPick,
+    placeOfPick,
     setViewFromEarth: toggleViewFromEarth,
     tour: startTour,
     saturnRun: startSaturnRun,
@@ -1793,6 +1869,11 @@ ui = createExplorerUI({
       state.exposure = value;
     },
     pick,
+  pickAt,
+  selectTarget,
+  resolveWorld,
+  beginWalk,
+  orbitNearest,
     satellitesOf,
     bodyName,
     galaxyRecord(key) {
@@ -2440,9 +2521,7 @@ function floorBeforeControls(resolved, now) {
   // Kept current in every mode, because starting a walk converts the camera
   // into this frame before the first walking frame has run.
   const surface = surfaceOf(resolved.key);
-  controls.walkFrame = surface?.orientation ?? null;
-  controls.walkAxisScale.copy(surface?.planet.material.uniforms.uAxisScale?.value ?? tmpUnitScale);
-  if (surface) controls.groundHeightAt = (dir) => surface.planet.standingHeightKm(renderer, dir);
+  useWalkFrame(surface);
   if (controls.mode === 'walk' && surface) {
     walkOnGround(surface, resolved.key, now);
     return;
@@ -2458,12 +2537,21 @@ function floorBeforeControls(resolved, now) {
   cameraGround.altitudeKm = ground.distance - radius - ground.groundKm;
 }
 
+/** Points the controls at a world's own frame and its ground. */
+function useWalkFrame(surface) {
+  controls.walkFrame = surface?.orientation ?? null;
+  controls.walkAxisScale.copy(surface?.planet.material.uniforms.uAxisScale?.value ?? tmpUnitScale);
+  controls.groundHeightAt = surface ? (dir) => surface.planet.standingHeightKm(renderer, dir) : null;
+}
+
 /**
  * Under a full daytime sky nothing beyond the solar system shows. The layers
  * are hidden after their own updates have run, and each is handed back exactly
  * as it was once the sky darkens again.
  */
 const veiled = new Set();
+/** How much of the night sky shows through the air, as of the last frame. */
+let skyClear = 1;
 function veilSky(day) {
   if (day) {
     for (const object of [...cosmos.underlay, ...cosmos.objects, ...deepField.objects, deepObjects.group, distantBodies.object,
@@ -2599,6 +2687,17 @@ function sweepFlightSurfaces(){
     if(t!==null&&t<fraction){fraction=t;hit={key,surface,point:start.clone().lerp(end,Math.max(0,t-1e-7))};}
   }
   if(!hit)return;
+  if(controls.flying){
+    // On the way somewhere, a world in between is gone round, not stopped at.
+    // Stopping handed the camera to it, and you ended up back where you were.
+    const surface=hit.surface;
+    relative(end,controls.originKey,controls.originOffset,controls.worldPosition,surface,hit.key);
+    const clear=surface.radius*1.02+GROUND_CLEARANCE_KM,from=end.length();
+    if(from>=clear)return;
+    if(from>1e-6)end.multiplyScalar(clear/from-1);else end.set(0,clear,0);
+    controls.originOffset.add(end);controls.worldPosition.add(end);
+    return;
+  }
   if(controls.mode!=='roam')controls.startRoam();
   controls.setRoamAnchor(hit.key,hit.surface.position);
   controls.roamOffset.copy(hit.point);controls.originOffset.copy(hit.point);controls.originKey=hit.key;
@@ -2609,7 +2708,7 @@ function sweepFlightSurfaces(){
 }
 
 function guardOtherSurfaces(now){
-  if(!['orbit','fly'].includes(controls.mode)||state.viewFromEarth||state.riding)return;
+  if(!['orbit','fly'].includes(controls.mode)||controls.flying||state.viewFromEarth||state.riding)return;
   const keys=[...planets.keys(),...(exoSystem?.planets??[]).map(x=>x.spec.key),...(exoSystem?.moons??[]).map(x=>x.spec.key)];
   for(const key of keys){
     if(key===controls.originKey)continue;
@@ -2672,6 +2771,55 @@ function orbitFloorAfterControls(now, resolved) {
   cameraGround.altitudeKm = ORBIT_CLEARANCE_KM;
 }
 
+/** Every solid or stellar body near enough to be drawn, with its distance from the surface. */
+function forEachBody(visit) {
+  const consider = (key, position, radiusKm) => {
+    if (!position) return;
+    // Through the camera's own frame rather than by subtracting two absolute
+    // positions, for the usual reason: see cameraLocalIn.
+    const distance = cameraLocalIn(position, key, tmpRoamLocal).length();
+    visit(key, position, radiusKm, Math.max(distance - radiusKm, radiusKm * 1e-4));
+  };
+  for (const [key, planet] of planets) consider(key, universe.get(key)?.position, planet.radius);
+  // The sun is not among the loaded planets, and leaving it out meant that the
+  // one body you can see from anywhere in the system did nothing to slow you
+  // down as you flew at it.
+  const sun = universe.get('sun');
+  consider('sun', sun?.position, SUN.radiusKm);
+  if (exoSystem) {
+    consider(exoSystem.key, exoSystem.position, exoSystem.star?.radius ?? 1);
+    for (const other of exoSystem.suns.slice(1)) consider(other.key, other.world, other.star.radius);
+    for (const item of exoSystem.planets) consider(item.spec.key, item.world, item.spec.radiusKm);
+    for (const moon of exoSystem.moons) consider(moon.spec.key, moon.world, moon.spec.radiusKm);
+  }
+  for (const [key, hole] of blackHoles) consider(key, hole.world, hole.rs);
+  for (const dest of neutronStars) {
+    const item = deepObjects.get(dest.key);
+    consider(dest.key, item?.world, item?.radiusKm ?? 12);
+  }
+}
+const neutronStars = destinations.filter((dest) => dest.kind === 'neutron-star');
+
+/**
+ * What the camera is nearest to: `{ key }`, or `{ star }` for a point of light
+ * that has not been made into a destination yet. `solid` keeps it to worlds.
+ */
+function nearestObject(solid = false) {
+  let best = null;
+  forEachBody((key, position, radius, surface) => {
+    if (solid && resolveWorld(key)?.kind !== 'body') return;
+    if (!best || surface < best.surface) best = { key, surface };
+  });
+  if (solid) return best;
+  neighbourhoodAt = -Infinity;
+  updateNeighbourhood(performance.now(), true);
+  const { star, galaxyKey, galaxyKm, inGalaxy } = neighbourhood;
+  // Its own system's bodies are nearer than the star, and those are above.
+  if (star && star.distanceKm < (best?.surface ?? Infinity) * 0.98) best = { star, surface: star.distanceKm };
+  if (!inGalaxy && galaxyKey && galaxyKm < (best?.surface ?? Infinity)) best = { key: galaxyKey, surface: galaxyKm };
+  return best;
+}
+
 function updateRoamFrame() {
   if (controls.mode !== 'roam') return;
   const starKey = exoSystem ? exoSystem.key : 'sun';
@@ -2680,37 +2828,18 @@ function updateRoamFrame() {
   let bestPos = null;
   let bestRadius = 1;
   let bestSurface = Infinity;
-  const consider = (key, position, radiusKm) => {
-    // Through the camera's own frame rather than by subtracting two absolute
-    // positions, for the usual reason: see cameraLocalIn.
-    const distance = cameraLocalIn(position, key, tmpRoamLocal).length();
-    const surface = Math.max(distance - radiusKm, radiusKm * 1e-4);
+  forEachBody((key, position, radiusKm, surface) => {
     if (surface >= bestSurface) return;
     bestSurface = surface;
     bestKey = key;
     bestPos = position;
     bestRadius = radiusKm;
-  };
-  for (const [key, planet] of planets) {
-    const body = universe.get(key);
-    if (body) consider(key, body.position, planet.radius);
-  }
-  // The sun is not among the loaded planets, and leaving it out meant that the
-  // one body you can see from anywhere in the system did nothing to slow you
-  // down as you flew at it.
-  const sun = universe.get('sun');
-  if (sun) consider('sun', sun.position, sun.spec?.radiusKm ?? 696000);
-  if (exoSystem) {
-    consider(starKey, starPos, exoSystem.star?.radius ?? 1);
-    for (const sun of exoSystem.suns.slice(1)) consider(sun.key, sun.world, sun.star.radius);
-    for (const item of exoSystem.planets) {
-      if (item.world) consider(item.spec.key, item.world, item.spec.radiusKm);
-    }
-    for (const moon of exoSystem.moons) {
-      if (moon.world) consider(moon.spec.key, moon.world, moon.spec.radiusKm);
-    }
-  }
-  controls.roamReferenceKm = clamp(bestSurface, 0.05, 1e12);
+  });
+  // Speed follows whatever is nearest: a world, the next star, or out between
+  // the galaxies the next galaxy. Held to the solar system's scale, as it was,
+  // the nearest star was half a year's flight away.
+  const starKm = neighbourhood.star?.world.distanceTo(controls.worldPosition) ?? Infinity;
+  controls.roamReferenceKm = Math.max(Math.min(bestSurface, neighbourhood.spaceKm, starKm), 0.05);
   roamSurfaceKm = bestSurface;
   roamNearest.key = bestKey;
   roamNearest.position = bestPos;
@@ -2722,9 +2851,11 @@ function updateRoamFrame() {
     if (weight > 0) controls.levelRoamTo(cameraLocalIn(bestPos, bestKey, tmpRoamLocal), weight);
     else controls.levelRoamTo(controls.roamUp, 0);
   }
+  // Holes and pulsars hold still; near one, it is what you are moving round.
+  const compact = bestKey && !bodyFrames.get(bestKey) && bestKey !== starKey && bestSurface < bestRadius * 3000;
   // Three hundred radii out a body is a couple of degrees wide and its orbital
   // motion is no longer yours to share.
-  const anchorKey=bestKey && bestSurface<bestRadius*300 ? bestKey : starKey;
+  const anchorKey=bestKey && (compact || bestSurface<bestRadius*300) ? bestKey : starKey;
   const anchorPos=anchorKey===bestKey ? bestPos : starPos;
   // Rebase in local coordinates before setRoamAnchor's absolute fallback loses
   // precision in distant galaxies.
@@ -2784,7 +2915,7 @@ const tmpProbe = new Vector3();
 const tmpDesignation = new Vector3();
 const ECLIPTIC_TO_EQUATORIAL = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), ECLIPTIC_OBLIQUITY);
 let neighbourhoodAt = 0;
-const neighbourhood = { star: null, spaceKm: PC_KM };
+const neighbourhood = { star: null, spaceKm: PC_KM, galaxyKey: null, galaxyKm: Infinity, inGalaxy: true };
 
 function addLive(entry) {
   const existing = destByKey.get(entry.key);
@@ -2873,12 +3004,13 @@ function starIdentity(c) {
   return c.kind === 'member' ? `m${c.id}` : c.kind === 'gen' ? `g${c.seed}` : c.kind === 'hyg' ? `h${c.index}` : c.kind === 'gaia' ? `a${c.index}` : c.dest.key;
 }
 
-/** Loads the system of a star found near the camera or clicked on, and returns its key. */
-function activateStar(c) {
-  if (c.kind === 'real') {
-    maybeLoadExo(c.dest.key);
-    return c.dest.key;
-  }
+/**
+ * Makes a star found near the camera or clicked on a destination, and returns
+ * its key. Nothing is loaded, so a star can be named and looked up without
+ * taking down the system you are in.
+ */
+function registerStar(c) {
+  if (c.kind === 'real') return c.dest.key;
   const identity = starIdentity(c);
   let key = liveStarKeys.get(identity);
   if (!key) {
@@ -2893,19 +3025,24 @@ function activateStar(c) {
       }
       key = named.key;
     } else {
-      const system = c.kind === 'gen'
-        ? inventStarSystem(c.seed, { absMag: c.absMag, world: c.world, region: c.galaxy?.name })
-        : inventForCatalogStar(identity, { name: c.name ?? designation(c.kind === 'hyg' ? 'HYG' : 'Gaia DR3', c.world), absMag: c.absMag, world: c.world, bv: c.bv });
+      const invent = (suffix) => (c.kind === 'gen'
+        ? inventStarSystem(c.seed, { absMag: c.absMag, world: c.world, region: c.galaxy?.name, suffix })
+        : inventForCatalogStar(identity, { name: c.name ?? designation(c.kind === 'hyg' ? 'HYG' : 'Gaia DR3', c.world), absMag: c.absMag, world: c.world, bv: c.bv, suffix }));
+      // Two invented stars can draw the same name. The second takes a letter:
+      // sharing one, a click on it flew you to the first.
+      let system = invent('');
+      for (let i = 0; i < 24 && nameTaken(system); i++) system = invent(` ${String.fromCharCode(66 + i)}`);
       registerLiveSystem(system, c.kind === 'gen' ? (c.galaxy?.name ?? 'Uncharted stars') : c.cluster?.spec.name ?? 'Nearby stars');
       key = `star:${system.host}`;
     }
     liveStarKeys.set(identity, key);
+    starPoints.set(key, c);
   }
-  maybeLoadExo(key);
-  if (c.kind === 'gen') cosmos.hideStar(c.seed);
-  else if (c.kind === 'gaia') gaia?.hide(c.index);
-  else if (c.kind === 'member') deepObjects.hideStar(c);
   return key;
+}
+
+function nameTaken(system) {
+  return destByKey.has(`star:${system.host}`) || system.planets.some((planet) => destByKey.has(exoKey(planet.name)));
 }
 
 /** Inverse of deep-field's morphCode. */
@@ -2949,7 +3086,7 @@ function updateHoles(probe) {
   }
 }
 
-function updateNeighbourhood(now) {
+function updateNeighbourhood(now, lookOnly = false) {
   if (now - neighbourhoodAt < 250) return;
   neighbourhoodAt = now;
   const probe = ship.active ? ship.worldPosition(controls, tmpProbe) : tmpProbe.copy(controls.worldPosition);
@@ -2974,11 +3111,13 @@ function updateNeighbourhood(now) {
 
   let galaxyKm = Infinity;
   let galaxyName = '';
-  const nearGalaxy = (name, d, radiusKm) => {
+  let galaxyKey = null;
+  const nearGalaxy = (name, d, radiusKm, key) => {
     const surface = Math.max(d - radiusKm, radiusKm * 0.05);
     if (surface < galaxyKm) {
       galaxyKm = surface;
       galaxyName = name;
+      galaxyKey = key;
     }
   };
   // Galaxies passed at warp would otherwise pile up in search and the labels.
@@ -2992,7 +3131,7 @@ function updateNeighbourhood(now) {
     }
   }
   for (const g of cosmos.nearbyGalaxies(probe, 16)) {
-    nearGalaxy(g.name, g.center.distanceTo(probe), g.radiusKm);
+    nearGalaxy(g.name, g.center.distanceTo(probe), g.radiusKm, g.key);
     addLive({ key: g.key, name: g.name, kind: 'galaxy', group: 'Uncharted galaxies', cosmic: g });
   }
   const inGalaxy = cosmos.active && cosmos.active.center.distanceTo(probe) < cosmos.active.radiusKm * 1.5;
@@ -3000,10 +3139,14 @@ function updateNeighbourhood(now) {
     const g = deepField.galaxyAt(i);
     const d = Math.hypot(g.x - probe.x, g.y - probe.y, g.z - probe.z);
     const record = data.galaxies.galaxies[i];
-    nearGalaxy(record.name || record.id, d, g.radiusKm);
+    nearGalaxy(record.name || record.id, d, g.radiusKm, `gal:${record.id}`);
   }
   const starKm = best ? best.distanceKm : Infinity;
   neighbourhood.spaceKm = Math.max(Math.min(inGalaxy || fromSun < 30000 * PC_KM ? Math.min(starKm, 3 * PC_KM) : Infinity, galaxyKm), 1e5);
+  neighbourhood.galaxyKey = galaxyKey;
+  neighbourhood.galaxyKm = galaxyKm;
+  neighbourhood.inGalaxy = Boolean(inGalaxy) || fromSun < 30000 * PC_KM;
+  if (lookOnly) return;
 
   if (ship.active) {
     const sunKm = fromSun;
@@ -3021,8 +3164,29 @@ function updateNeighbourhood(now) {
     }
   }
 
-  if (best && best.distanceKm < ACTIVATE_KM) activateStar(best);
-  else if (exoSystem && destByKey.get(state.target)?.system !== exoSystem.system) {
+  // Never while on the way somewhere: the star just left is still the nearest,
+  // and loading it took down the system being flown to, which then resolved to
+  // nothing and sent you to somewhere else altogether.
+  if (controls.flying) {
+    updateHoles(probe);
+    return;
+  }
+  const hostKm = exoSystem ? exoSystem.position.distanceTo(probe) : Infinity;
+  const holding = destByKey.get(state.target)?.system === exoSystem?.system || Boolean(exoSystem?.localOf(state.target));
+  if (best && best.distanceKm < ACTIVATE_KM) {
+    // In a cluster the next star over can be nearer for a moment, and a survey
+    // often lists the same star twice a little apart. The loaded one is kept
+    // until another is clearly closer, and always while orbiting inside it.
+    const free = controls.mode === 'roam';
+    if (!exoSystem || (free ? best.distanceKm * 2 < hostKm : !(holding && hostKm < PC_KM))) {
+      const key = registerStar(best);
+      const inside = exoSystem && holding;
+      if (destByKey.get(key)?.system !== exoSystem?.system) {
+        maybeLoadExo(key);
+        if (free && inside) selectTarget(key, { fly: false });
+      }
+    }
+  } else if (exoSystem && destByKey.get(state.target)?.system !== exoSystem.system) {
     // A system nobody is near or looking at is unloaded, the same as a star
     // cell; arriving again rebuilds it from its seed.
     const host = resolveWorld(`star:${exoSystem.system.host}`);
@@ -3036,7 +3200,6 @@ function setShip(enabled) {
   if (enabled) {
     if (state.viewFromEarth) setViewFromEarth(false);
     if (state.riding) setRiding(null);
-    controls.trackTarget = false;
     controls.startRoam();
     ship.enter(controls);
     controls.pilot = ship;
@@ -3052,9 +3215,64 @@ function cameraLocalIn(world, key, out) {
   return out.copy(controls.worldPosition).sub(world);
 }
 
-/** The named thing under the pointer, as a key: what hover and the context menu ask for. */
+/** The named thing under the pointer, as a key: what the context menu asks for. */
 function pick(clientX, clientY) {
-  return pickNamed(clientX, clientY)?.key ?? null;
+  const hit = pickAt(clientX, clientY);
+  return hit ? keyOfPick(hit) : null;
+}
+
+/**
+ * What is under the pointer: the one answer hover, click and the menu share, so
+ * what is marked is what a click takes. `{ key }` or `{ dot }`, with its name.
+ *
+ * Nearest to the cursor wins. Points (planets, stars, holes, craft) come before
+ * the big soft things they sit in front of (galaxies, nebulae, clusters), which
+ * are only taken when the cursor is inside them and on nothing else.
+ */
+function pickAt(clientX, clientY) {
+  const named = pickNamed(clientX, clientY);
+  const dot = pickDot(clientX, clientY);
+  let best = named.point;
+  if (dot && (!best || dot.score < best.score)) best = { dot: dot.dot, score: dot.score };
+  // A small thing right under the cursor beats the world behind it; otherwise
+  // the world does.
+  if (named.solid && (!best || best.score > 5)) best = { key: named.solid, score: 0 };
+  if (!best) best = named.area;
+  if (!best) return null;
+  best.name = best.key ? resolveWorld(best.key)?.name : nameOfDot(best.dot);
+  return best;
+}
+
+function nameOfDot(dot) {
+  if (dot.kind === 'galaxy') return dot.frame.name;
+  if (dot.kind === 'field') return 'Uncharted galaxy';
+  const real = dot.kind === 'gen' ? null : nearestRealSystem(dot.world);
+  return real && real.distanceKm < 0.05 * PC_KM ? real.dest.name : starName(dot);
+}
+
+/** Where on screen something picked is drawn, and how big, in CSS pixels. */
+function placeOfPick(hit, width, height) {
+  const resolved = hit.key ? resolveWorld(hit.key) : null;
+  const dot = hit.dot;
+  if (resolved) renderOffset(tmpVector, resolved.position, bodyFrames.get(hit.key) ? hit.key : null);
+  else if (dot?.kind === 'field') tmpVector.set(dot.world.x * MPC_KM, dot.world.y * MPC_KM, dot.world.z * MPC_KM).sub(controls.worldPosition);
+  else if (dot) tmpVector.copy(dot.world ?? dot.frame.center).sub(controls.worldPosition);
+  else return null;
+  const km = Math.max(tmpVector.length(), 1e-9);
+  tmpProj.copy(tmpVector).applyMatrix4(camera.matrixWorldInverse);
+  if (tmpProj.z >= 0) return null;
+  tmpProj.applyMatrix4(camera.projectionMatrix);
+  const radius = resolved?.radius ?? dot?.frame?.radiusKm ?? 0;
+  return {
+    x: (tmpProj.x * 0.5 + 0.5) * width,
+    y: (0.5 - tmpProj.y * 0.5) * height,
+    radiusPx: (radius / km) * (height / ((camera.fov * Math.PI) / 180)),
+  };
+}
+
+/** Makes sure what was picked is a destination, and returns its key. */
+function keyOfPick(hit) {
+  return hit.key ?? destinationForDot(hit.dot);
 }
 
 /**
@@ -3103,36 +3321,45 @@ function pointerOcclusion(nx, ny) {
 
 const PICKABLE_KINDS = new Set(['star', 'galaxy', 'black-hole', 'neutron-star', 'nebula', 'cluster']);
 
-/** The named thing under the pointer and how good a hit it is, lower being better. */
+/** How far from a point the cursor can be and still mean it, in CSS pixels. */
+const POINT_REACH = 15;
+
+/**
+ * The named things under the pointer: the solid body it is on, the nearest
+ * point to it, and the smallest extended object it is inside.
+ */
 function pickNamed(clientX, clientY) {
   const width = renderer.domElement.clientWidth;
   const height = renderer.domElement.clientHeight;
   const nx = (clientX / width) * 2 - 1;
   const ny = -(clientY / height) * 2 + 1;
   camera.updateMatrixWorld();
-  let best = null;
-  let bestScore = 28;
-  let bestPx = 0;
   const blocker = pointerOcclusion(nx, ny);
+  const found = { solid: blocker.key && blocker.key !== state.target ? blocker.key : null, point: null, area: null };
+  const perRad = height / (camera.fov * Math.PI / 180);
 
-  const consider = (key, world, radius, minPixels = 0, frameKey = null, local = null) => {
+  /** `rank` parts things that sit on one pixel: a star before its planets, a planet before its moons. */
+  const consider = (key, world, radius, rank = 0, frameKey = null, local = null, soft = false) => {
     renderOffset(tmpVector, world, frameKey, local);
-    if (key !== blocker.key && tmpVector.distanceTo(camera.position) - radius > blocker.km) return;
-    tmpProj.copy(tmpVector).applyMatrix4(camera.matrixWorldInverse);
-    tmpProj.applyMatrix4(camera.projectionMatrix);
-    if (tmpProj.z < -1 || tmpProj.z > 1) return;
     const dist = tmpVector.length();
-    const px = Math.max(
-      (radius / Math.max(dist, 1)) * (height / (camera.fov * Math.PI / 180)),
-      minPixels,
-    );
-    const screen = Math.hypot(tmpProj.x - nx, tmpProj.y - ny) * (height / 2);
-    const score = screen - Math.min(px, 80) * 0.35;
-    if (score < bestScore) {
-      bestScore = score;
-      best = key;
-      bestPx = px;
+    if (key !== blocker.key && tmpVector.distanceTo(camera.position) - radius > blocker.km) return;
+    if (key === state.target && blocker.key === key) return;
+    tmpProj.copy(tmpVector).applyMatrix4(camera.matrixWorldInverse);
+    if (tmpProj.z >= 0) return;
+    tmpProj.applyMatrix4(camera.projectionMatrix);
+    const px = (radius / Math.max(dist, 1e-9)) * perRad;
+    const screen = Math.hypot((tmpProj.x - nx) * width, (tmpProj.y - ny) * height) / 2;
+    if (soft && px > 9) {
+      // Already there: a click inside it is on something else, or on nothing.
+      if (key === state.target) return;
+      if (screen > px * 0.9 || px > height * 1.2) return;
+      const score = px + screen;
+      if (!found.area || score < found.area.score) found.area = { key, score, px };
+      return;
     }
+    const score = Math.max(screen - px, 0) + rank + (soft ? 3 : 0);
+    if (Math.max(screen - px, 0) > POINT_REACH) return;
+    if (!found.point || score < found.point.score) found.point = { key, score, px };
   };
 
   // Only from where each is drawn. From a megaparsec out the whole solar
@@ -3141,10 +3368,10 @@ function pickNamed(clientX, clientY) {
   const fromSun = controls.worldPosition.distanceTo(universe.get('sun').position);
   const nearHome = fromSun < PC_KM;
   const inGalaxy = fromSun < 8000 * PC_KM;
-  if (fromSun < 1000 * PC_KM) consider('sun', universe.get('sun').position, SUN.radiusKm);
+  if (fromSun < 1000 * PC_KM) consider('sun', universe.get('sun').position, SUN.radiusKm, 0, 'sun');
   for (const [key, planet] of planets) {
     if (!planet.group.visible || !nearHome) continue;
-    consider(key, universe.get(key).position, planet.radius, 0, key);
+    consider(key, universe.get(key).position, planet.radius, universe.get(key).spec.parent === 'sun' ? 0.7 : 1.5, key);
   }
   if (exoSystem) {
     consider(exoSystem.key, exoSystem.position, exoSystem.star.radius, 0, exoSystem.key);
@@ -3152,13 +3379,13 @@ function pickNamed(clientX, clientY) {
       if (c) consider(c.key, c.world, c.star.radius, 0, c.key);
     }
     for (const item of exoSystem.planets) {
-      if (item.world) consider(item.spec.key, item.world, item.spec.radiusKm, 0, item.spec.key);
+      if (item.world) consider(item.spec.key, item.world, item.spec.radiusKm, 0.7, item.spec.key);
     }
     for (const moon of exoSystem.moons) {
-      if (moon.world) consider(moon.spec.key, moon.world, moon.spec.radiusKm, 0, moon.spec.key);
+      if (moon.world) consider(moon.spec.key, moon.world, moon.spec.radiusKm, 1.5, moon.spec.key);
     }
   }
-  const pxPerRad = height / (camera.fov * Math.PI / 180);
+  const soft = (dest) => dest.kind === 'galaxy' || dest.kind === 'nebula' || dest.kind === 'cluster';
   for (const dest of destinations) {
     if (!PICKABLE_KINDS.has(dest.kind)) continue;
     // The thousands of catalogue galaxies, nebulae and clusters only once they
@@ -3167,9 +3394,9 @@ function pickNamed(clientX, clientY) {
     if (dest.quiet && dest.key !== state.target) {
       const resolved = resolveWorld(dest.key);
       if (!resolved) continue;
-      const px = (resolved.radius / Math.max(resolved.position.distanceTo(controls.worldPosition), 1)) * pxPerRad;
+      const px = (resolved.radius / Math.max(resolved.position.distanceTo(controls.worldPosition), 1)) * perRad;
       if (px < 5) continue;
-      consider(dest.key, resolved.position, resolved.radius);
+      consider(dest.key, resolved.position, resolved.radius, 0, null, null, soft(dest));
       continue;
     }
     // Invented systems carry no catalogue distance or magnitude, so the test
@@ -3180,7 +3407,7 @@ function pickNamed(clientX, clientY) {
     if (dest.kind === 'star' && dest.distPc > 30 && dest.mag > 1.5) continue;
     if (dest.kind === 'star' && !inGalaxy && dest.key !== state.target) continue;
     const resolved = resolveWorld(dest.key);
-    if (resolved) consider(dest.key, resolved.position, resolved.radius);
+    if (resolved) consider(dest.key, resolved.position, resolved.radius, 0, null, null, soft(dest));
   }
   // Only craft the renderer actually drew this frame, and with a pixel floor,
   // because a marker three pixels across has to be clickable at the size it is
@@ -3191,26 +3418,21 @@ function pickNamed(clientX, clientY) {
       craftDestKey(item.state.key),
       item.state.position,
       Math.max(item.state.spec.sizeM ?? 5, 2) / 2000,
-      item.apparent > 3.5 ? 0 : 7,
+      2,
       item.state.centreKey,
       item.state.local,
     );
   }
-  // A body filling the view under the pointer is what was clicked, however
-  // far its centre projects from it — unless it is the one already chosen,
-  // where a click on its ground is not a request to fly to it again.
-  if (!best && blocker.key && blocker.key !== state.target) {
-    return { key: blocker.key, score: 0 };
-  }
-  return best ? { key: best, score: bestScore, px: bestPx } : null;
+  return found;
 }
 
 /**
  * How near the pointer a point of light has to be to count as clicked, in
  * CSS pixels. A star is drawn a pixel or two across, and a finger is not that
- * accurate, so this is generous; the brighter of two nearby points wins.
+ * accurate, so this is generous; of two nearby points the closer wins, and the
+ * brighter only when there is little in it.
  */
-const DOT_PICK_PX = 11;
+const DOT_PICK_PX = 15;
 const tmpViewProjection = new Matrix4();
 
 /**
@@ -3244,7 +3466,7 @@ function pickDot(clientX, clientY) {
     const sy = (0.5 - (e[1] * x + e[5] * y + e[9] * z + e[13]) / w * 0.5) * height;
     const d = Math.hypot(sx - clientX, sy - clientY);
     if (d > reach) return false;
-    const score = d - bonus;
+    const score = d - bonus * 0.3;
     if (score >= bestScore) return false;
     bestScore = score;
     return true;
@@ -3255,7 +3477,7 @@ function pickDot(clientX, clientY) {
     return rel < -0.8 ? null : clamp(rel, 0, 12);
   };
   // A bright star is drawn as a glow many pixels wide, all of it the star.
-  const starReach = (bonus) => DOT_PICK_PX + bonus;
+  const starReach = (bonus) => DOT_PICK_PX + bonus * 0.7;
 
   // The stars generated for the galaxy the camera is in.
   if (cosmos.starPoints.visible) {
@@ -3304,7 +3526,7 @@ function pickDot(clientX, clientY) {
   let member = null;
   deepObjects.forEachStar(cam, (item, index, x, y, z, lum) => {
     const bonus = starBonus(4.83 - 2.5 * Math.log10(lum) - 1.5, Math.hypot(x, y, z));
-    if (bonus === null || !test(x, y, z, bonus, starReach(bonus))) return;
+    if (bonus === null || !test(x, y, z, bonus + 2, starReach(bonus) + 5)) return;
     member = { item, index };
   });
   if (member) best = { kind: 'member', ...deepObjects.starRecord(member.item, member.index) };
@@ -3329,12 +3551,12 @@ function pickDot(clientX, clientY) {
     const z = g.center.z - cam.z;
     const px = (g.radiusKm / Math.max(Math.hypot(x, y, z), 1)) * pxPerRad;
     if (px < 0.5) continue;
-    if (!test(x, y, z, Math.min(px, 30) * 0.35 + 1)) continue;
+    if (!test(x, y, z, -6, 9)) continue;
     best = { kind: 'galaxy', frame: g };
   }
   // And the field beyond them, behind any star that was hit.
   if (!best) cosmos.field.forEachPoint(cam, pxPerRad, (id, level, x, y, z, brightness, record) => {
-    if (!test(x * MPC_KM, y * MPC_KM, z * MPC_KM, brightness * 2)) return;
+    if (!test(x * MPC_KM, y * MPC_KM, z * MPC_KM, brightness * 2 - 6, 8)) return;
     best = { kind: 'field', id, level, world: { x: cam.x / MPC_KM + x, y: cam.y / MPC_KM + y, z: cam.z / MPC_KM + z }, record };
   });
   return best ? { dot: best, score: bestScore } : null;
@@ -3349,7 +3571,7 @@ function destinationForDot(dot) {
   }
   // A survey star that is a known planetary system is that system.
   const real = dot.kind === 'gen' ? null : nearestRealSystem(dot.world);
-  return activateStar(real && real.distanceKm < 0.05 * PC_KM ? real : dot);
+  return registerStar(real && real.distanceKm < 0.05 * PC_KM ? real : dot);
 }
 
 /**
@@ -3571,8 +3793,10 @@ function frame(now) {
 
   const resolved = resolveWorld(state.target);
   testWorldGuide.hidden = state.target !== 'exo:gliese-12-b';
-  const targetPos = resolved?.position ?? universe.get('earth').position;
-  const targetRadius = resolved?.radius ?? 6371;
+  // Something that has just gone, like a craft of a system left behind, is
+  // held where it was. The Earth stood in for it, and the camera jumped there.
+  const targetPos = resolved?.position ?? controls.targetPosition;
+  const targetRadius = resolved?.radius ?? controls.targetRadius;
   if (resolved) controls.targetKey = resolved.key;
   // The controls drop out of ground view on their own when you zoom in or press
   // a movement key, so the app has to notice rather than being told.
@@ -4118,6 +4342,7 @@ function frame(now) {
     pixelRatio: drawRatio(),
     exposure: state.exposure,
     steps: platform.mobile ? 28 : 44,
+    sky: skyClear,
   });
   skyTint.set(skyLookFrom(cam));
 
@@ -4127,7 +4352,7 @@ function frame(now) {
   // Under a lit sky the stars are there but drowned: the eye sets itself for
   // the daylight and they fall below it. Faded by the air the camera is in.
   const daylight = surfaceOf(resolved?.key)?.planet.daylight || 0;
-  let starsLeft = clamp(1 - 1.12 * daylight, 0, 1);
+  let starsLeft = clamp(1 - 2 * daylight, 0, 1);
   // Planet framing must not erase the astronomical background. Atmospheric
   // daylight still dims stars when the observer is actually under a lit sky.
   // Under a closed deck the sun's disc is gone too; its light still arrives,
@@ -4170,6 +4395,7 @@ function frame(now) {
     // catalogue's own galaxies are what should reach further.
     farKm: 1e22,
   });
+  skyClear = starsLeft;
   veilSky(starsLeft < 0.06);
   if (gaia) {
     gaia.points.visible = deepField.showStars && fromSun < 8000 * PC_KM && starsLeft > 0.3;
@@ -4435,7 +4661,9 @@ window.cosminova = {
    */
   visitInvented(seed, distancePc = 50) {
     const world = new Vector3(1, 0.3, 0.2).normalize().multiplyScalar(distancePc * PC_KM);
-    return activateStar({ kind: 'gen', seed, absMag: 4 + (seed % 7), world });
+    const key = registerStar({ kind: 'gen', seed, absMag: 4 + (seed % 7), world });
+    maybeLoadExo(key);
+    return key;
   },
   /** Hangs over a body's pole, slightly off it so the view is not edge-on to the pinch. */
   lookAtPole(key, distanceRadii = 1.03, south = false, offDeg = 2) {
@@ -4849,6 +5077,11 @@ window.cosminova = {
     return quality.settings.preset;
   },
   pick,
+  pickAt,
+  selectTarget,
+  resolveWorld,
+  beginWalk,
+  orbitNearest,
   /**
    * What the system panel would be given at `key`.
    *

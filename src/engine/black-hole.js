@@ -1,9 +1,9 @@
 import {
   AdditiveBlending,
   BackSide,
+  BufferAttribute,
   BufferGeometry,
   Color,
-  CylinderGeometry,
   DoubleSide,
   Float32BufferAttribute,
   Group,
@@ -458,7 +458,7 @@ const VOLUME_FRAGMENT = /* glsl */ `
         float wall = 0.055 * height + 0.5;
         float across = rho / max(wall, 1e-4);
         float sheath = exp(-pow((across - 0.72) * 2.6, 2.0)) + 0.35 * exp(-pow(across * 2.2, 2.0));
-        float along = smoothstep(1.2, 4.0, height) * exp(-height / 26.0);
+        float along = smoothstep(1.2, 4.0, height) * exp(-height / 26.0) * smoothstep(BOUND * 0.95, BOUND * 0.5, height);
         float flicker = 0.7 + 0.3 * noise(vec2(height * 0.5 - uTime * 1.1, rho * 0.8));
         float jet = sheath * along * flicker;
         if (jet > 0.001) {
@@ -530,16 +530,40 @@ const GLARE_FRAGMENT = /* glsl */ `
   }
 `;
 
+/**
+ * The jets past the volume: a ribbon along the axis, turned to face the camera,
+ * as wide as the jet is at each height and never under a pixel or so. A cone's
+ * mesh was too thin to be drawn near the hole and a flat dark band far out.
+ *
+ * `position.y` is how far along, 0 to 1 on a log scale from the hole outwards;
+ * `position.x` is which edge.
+ */
 const JET_VERTEX = /* glsl */ `
   #include <common>
   #include <logdepthbuf_pars_vertex>
-  varying float vAlong;
-  varying float vFacing;
+  uniform float uRs;
+  uniform float uLength;
+  uniform float uPixel;
+  varying float vHeight;
+  varying float vAcross;
+  varying float vDim;
   void main() {
-    vAlong = uv.y;
-    vec4 mv = modelViewMatrix * vec4(position, 1.0);
-    vec3 n = normalize(normalMatrix * normal);
-    vFacing = abs(dot(n, normalize(-mv.xyz)));
+    float h = 5.0 * uRs * pow(uLength / (5.0 * uRs), position.y);
+    vHeight = h;
+    vAcross = position.x;
+    float near = h / uRs;
+    float wide = uRs * (0.5 + 0.055 * min(near, 60.0)) + max(h - 60.0 * uRs, 0.0) * 0.022;
+    // Slowed by the gas outside, it billows out into a lobe at the end.
+    wide *= 1.0 + 3.5 * smoothstep(0.72, 0.97, h / uLength);
+    vec4 mv = modelViewMatrix * vec4(0.0, h, 0.0, 1.0);
+    vec3 axis = normalize((modelViewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+    vec3 side = cross(axis, normalize(mv.xyz));
+    // Straight down the barrel there is no side to it, only the glare.
+    float edge = length(side);
+    float least = uPixel * length(mv.xyz) * 1.6;
+    float drawn = max(wide * 1.7, least);
+    vDim = smoothstep(0.03, 0.3, edge) * pow(clamp(wide * 1.7 / drawn, 0.0, 1.0), 0.35);
+    mv.xyz += (edge > 1e-5 ? side / edge : vec3(1.0, 0.0, 0.0)) * position.x * drawn;
     gl_Position = projectionMatrix * mv;
     #include <logdepthbuf_vertex>
   }
@@ -552,21 +576,37 @@ const JET_FRAGMENT = /* glsl */ `
   uniform float uIntensity;
   uniform float uTime;
   uniform float uSeed;
-  varying float vAlong;
-  varying float vFacing;
-  float hash(float x) { return fract(sin(x * 127.1 + uSeed) * 43758.5453); }
-  float noise(float x) {
-    float i = floor(x), f = fract(x);
-    return mix(hash(i), hash(i + 1.0), f * f * (3.0 - 2.0 * f));
+  uniform float uRs;
+  uniform float uLength;
+  varying float vHeight;
+  varying float vAcross;
+  varying float vDim;
+  float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7)) + uSeed) * 43758.5453); }
+  float noise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + 1.0), f.x), f.y);
   }
   void main() {
-    // Brightest at the base, knotted along its length where shocks run out
-    // through it, and a hot spot where it ends against the gas outside.
-    float fall = pow(1.0 - vAlong, 1.6) * 0.8 + 0.2 * exp(-pow((vAlong - 0.97) * 30.0, 2.0)) * 6.0;
-    float knots = 0.55 + 0.9 * pow(noise(vAlong * 38.0 - uTime * 0.05), 3.0);
-    float sheath = 0.3 + 0.7 * pow(1.0 - vFacing, 2.0);
-    float fade = smoothstep(0.0, 0.003, vAlong) * smoothstep(1.0, 0.985, vAlong);
-    gl_FragColor = vec4(uColour * fall * knots * sheath * fade * uIntensity * 0.6, 1.0);
+    float near = vHeight / uRs;
+    float along = vHeight / uLength;
+    float lobe = smoothstep(0.7, 0.95, along);
+    // A bright spine in a softer sheath, wandering a little, gone by the edge.
+    float x = vAcross + (noise(vec2(log(near) * 5.0, 3.0)) - 0.5) * 0.35 * smoothstep(60.0, 2000.0, near);
+    float soft = smoothstep(1.0, 0.35, abs(vAcross));
+    float body = (exp(-x * x * 14.0) + 0.35 * exp(-x * x * 3.0)) * soft;
+    // Fainter as it goes and thins; knots where shocks run out through it.
+    float fall = pow(1.0 + near / 40.0, -0.16);
+    float run = log(near) * 9.0 - uTime * 0.12;
+    float knots = 0.45 + 1.1 * pow(noise(vec2(run, 0.0)), 2.5) + 0.35 * noise(vec2(run * 3.1, x * 2.0));
+    float billow = noise(vec2(along * 26.0, vAcross * 3.0)) * 0.6 + noise(vec2(along * 60.0, vAcross * 7.0)) * 0.4;
+    float lobed = billow * soft * exp(-pow((along - 0.9) * 8.0, 2.0)) * 1.1
+      + exp(-pow((along - 0.955) * 40.0, 2.0)) * exp(-vAcross * vAcross * 18.0) * 1.6;
+    float light = mix(body * fall * knots, lobed * 0.5, lobe);
+    // Handed over from the ray-marched jet as that one fades.
+    light *= smoothstep(6.0, 34.0, near) * smoothstep(1.0, 0.97, along) * vDim;
+    vec3 tint = mix(uColour, vec3(0.75, 0.85, 1.0) * dot(uColour, vec3(0.33)), 0.5 * exp(-x * x * 20.0) * (1.0 - lobe));
+    gl_FragColor = vec4(tint * light * uIntensity * 0.75, 1.0);
     #include <logdepthbuf_fragment>
   }
 `;
@@ -735,12 +775,22 @@ export class BlackHole {
    * on from where the ray-marched sheath stops, at the same width.
    */
   _buildJets(spec, colour) {
-    const startKm = this.rs * 40;
-    const lengthKm = Math.max(spec.jetPc * PC_KM, startKm * 4);
-    const baseKm = this.rs * 2.7;
-    const endKm = baseKm + lengthKm * 0.012;
-    const geometry = new CylinderGeometry(endKm, baseKm, lengthKm, 24, 1, true);
-    geometry.translate(0, startKm + lengthKm / 2, 0);
+    const lengthKm = Math.max(spec.jetPc * PC_KM, this.rs * 160);
+    const steps = 160;
+    const position = new Float32Array((steps + 1) * 6);
+    const index = [];
+    for (let i = 0; i <= steps; i++) {
+      // The last quarter of the ribbon is the last tenth of the jet, whose lobe
+      // needs more than the two or three rows an even log spacing would give it.
+      const t = i / steps;
+      const decades = Math.log(lengthKm / (5 * this.rs));
+      const y = t < 0.6 ? (t / 0.6) * (1 - 1.2 / decades) : 1 + Math.log(Math.exp(-1.2) + ((t - 0.6) / 0.4) * (1 - Math.exp(-1.2))) / decades;
+      position.set([-1, y, 0, 1, y, 0], i * 6);
+      if (i < steps) index.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2);
+    }
+    const geometry = new BufferGeometry();
+    geometry.setAttribute('position', new BufferAttribute(position, 3));
+    geometry.setIndex(index);
     const material = new ShaderMaterial({
       vertexShader: JET_VERTEX,
       fragmentShader: JET_FRAGMENT,
@@ -749,6 +799,9 @@ export class BlackHole {
         uIntensity: { value: 1 },
         uTime: { value: 0 },
         uSeed: { value: (hashKey(spec.key) % 997) / 97 },
+        uRs: { value: this.rs },
+        uLength: { value: lengthKm },
+        uPixel: { value: 1e-3 },
       },
       transparent: true,
       depthWrite: false,
@@ -878,6 +931,7 @@ export class BlackHole {
       // Out of sight once the whole jet is under a pixel long.
       this.jets.group.visible = (this.jets.lengthKm / distanceKm) * pixelsPerRadian > 1;
       this.jets.material.uniforms.uTime.value = time;
+      if (pixelsPerRadian) this.jets.material.uniforms.uPixel.value = 1 / pixelsPerRadian;
       this.jets.material.uniforms.uIntensity.value = Math.sqrt(this.spec.brightness ?? 1);
     }
     if (this.orbiters) {

@@ -452,7 +452,7 @@ export class Ship {
 
     if (key('KeyW')) this.throttle = Math.min(1, this.throttle + dt * 0.8);
     if (key('KeyS')) this.throttle = Math.max(-0.25, this.throttle - dt * 0.8);
-    const boost = key('ShiftLeft') || key('ShiftRight') ? 5 : 1;
+    const boost = key('ShiftLeft') || key('ShiftRight') || key('KeyZ') ? 5 : 1;
     this.warpLevel += ((this.warp ? 1 : 0) - this.warpLevel) * (1 - Math.exp(-dt * (this.warp ? 0.9 : 3)));
 
     const cruise = this.cruiseSpeed();
