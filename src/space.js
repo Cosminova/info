@@ -42,8 +42,8 @@ import { createMilkyWay, ECLIPTIC_OBLIQUITY } from './milkyway.js';
 import { BODIES, BODY_BY_KEY, SUN } from './engine/bodies-data.js';
 import { MOONS, MOON_BY_KEY } from './engine/moons-data.js';
 import { Universe, CHARON_SHARE } from './engine/universe.js';
-import { Planet } from './engine/planet.js';
-import { Star, apparentMagnitude, pointVisibility, lensTransmission } from './engine/star.js';
+import { Planet, worldOptions } from './engine/planet.js';
+import { Star, apparentMagnitude, pointVisibility, lensTransmission, starOptics } from './engine/star.js';
 import { createRings } from './engine/rings.js';
 import { physicalFor } from './engine/physical-data.js';
 import {
@@ -60,7 +60,7 @@ import { inventBlackHoleSystems, inventGalaxySystems } from './engine/generated.
 import { BlackHole, BLACK_HOLES, BLACK_HOLE_LAYER } from './engine/black-hole.js';
 import {
   createDeepObjects, CLUSTER_LABELS, NEBULA_LABELS, NEUTRON_LABELS, NEUTRON_STARS,
-  NEUTRON_STAR_RADIUS_KM,
+  NEUTRON_STAR_RADIUS_KM, SKY,
 } from './engine/deep-objects.js';
 import { SkyTint } from './engine/sky-tint.js';
 import { createOrbitLines } from './engine/orbit-lines.js';
@@ -72,6 +72,8 @@ import { DRAW_SCALE, TemporalResolve } from './engine/temporal.js';
 import { createAmbient, sceneWeights } from './engine/ambient.js';
 import { createDistantBodies } from './engine/distant-bodies.js';
 import { Warp } from './engine/warp.js';
+import { createLooks } from './engine/looks.js';
+import { PortraitStudio } from './engine/portrait.js';
 import { HolePair } from './engine/compact.js';
 import { createQuality } from './engine/quality.js';
 import { CraftField } from './engine/craft-motion.js';
@@ -510,6 +512,7 @@ async function loadBodyTextures(key) {
   if (maps.colour) planet.setColourMap(maps.colour);
   if (maps.night) planet.setNightMap(maps.night);
   if (maps.ocean) planet.setOceanMap(maps.ocean);
+  if (maps.clouds && key === 'earth') planet.setCloudMap(maps.clouds);
   if (maps.dem) planet.setDemMap(maps.dem, maps.demInfo);
   if (maps.norm) planet.setNormalMap(maps.norm);
     if (maps.rings && planet.spec.rings) {
@@ -533,11 +536,11 @@ await Promise.all([
 const upgraded = new Set();
 // Only what is applied below; anything else fetched at this tier sat on the
 // GPU unused (Earth's 8192 cloud map, for one).
-const NEAR_KINDS = ['colour', 'night'];
+const NEAR_KINDS = ['colour', 'night', 'clouds'];
 function considerUpgrade(key, apparentPixels) {
   if (upgraded.has(key) || apparentPixels < platform.nearUpgradePixels) return;
   upgraded.add(key);
-  const kinds = NEAR_KINDS.filter((k) => textures.entry(key, k, 'near'));
+  const kinds = NEAR_KINDS.filter((k) => textures.entry(key, k, 'near') && (k !== 'clouds' || key === 'earth'));
   textures.ensureNear(key, kinds).then(() => {
     // Left behind while the download was still running.
     if (!upgraded.has(key)) {
@@ -554,6 +557,8 @@ function considerUpgrade(key, apparentPixels) {
     if (colour) planet.setColourMap(colour.texture);
     const night = textures.best(key, 'night');
     if (night) planet.setNightMap(night.texture);
+    const clouds = key === 'earth' && textures.best(key, 'clouds');
+    if (clouds) planet.setCloudMap(clouds.texture);
   });
 }
 
@@ -576,6 +581,7 @@ function considerRelease(key, apparentPixels) {
       const planet = planets.get(key);
       if (planet && colour) planet.setColourMap(colour);
       if (planet && night) planet.setNightMap(night);
+      if (planet && key === 'earth') planet.setCloudMap(textures.far(key, 'clouds'));
     }
     textures.releaseNear(key);
   }
@@ -913,7 +919,7 @@ function starProfile(dest) {
   dest._profile = {
     teff,
     radiusSol,
-    luminositySol: derived.luminositySol,
+    luminositySol: measured ? measured ** 2 * (teff / SOLAR_TEFF) ** 4 : derived.luminositySol,
     measured: Boolean(measured),
     radiusKm: Math.max(radiusSol, 0.02) * SOLAR_RADIUS_KM,
     // The same photometric path the star field uses, so the star you arrive at
@@ -1589,6 +1595,17 @@ function craftRecord(key) {
 const J2000_MS = Date.UTC(2000, 0, 1, 12, 0, 0);
 
 /** Everything orbiting `key`, largest first, for the system panel and menus. */
+/** How far out something circles, for putting a system's worlds in order; unknown is last. */
+function orbitOrder(key) {
+  const body = BODY_BY_KEY.get(key);
+  if (body) return body.orbitKm ?? universe.get(key)?.position.distanceTo(universe.get(body.parent ?? 'sun').position) ?? Infinity;
+  const live = exoSystem?.planets.find((item) => item.spec.key === key);
+  if (live) return live.spec.orbitKm;
+  const record = destByKey.get(key)?.system?.planets?.find((planet) => exoKey(planet.name) === key);
+  if (!record) return Infinity;
+  return (record.aAu ?? Math.cbrt((record.periodDays ?? Infinity) / 365.25) ** 2) * AU_KM;
+}
+
 function satellitesOf(key) {
   const carried = BODIES.filter((b) => b.parent === key);
   const moons = MOONS.filter((m) => m.parent === key);
@@ -1730,7 +1747,8 @@ function formatAu(au) {
 controls.onClick = (x, y) => {
   const hit = pickAt(x, y);
   const key = hit && keyOfPick(hit);
-  if (key) selectTarget(key, { fly: true });
+  if (ui?.pickedInView) ui.pickedInView(key ?? null);
+  else if (key) selectTarget(key, { fly: true });
 };
 
 /** A world with ground to stand on. Gas giants and stars have none. */
@@ -1835,8 +1853,31 @@ function setView(key, enabled) {
       cosmos.showClouds = enabled;
       break;
     case 'milkyWay':
-      milkyWay.mesh.visible = enabled;
-      deepField.milkyWay.points.visible = enabled;
+      state.showMilkyWay = enabled;
+      break;
+    case 'nebulae':
+      state.showNebulae = enabled;
+      break;
+    case 'richSky':
+      state.skyGain = enabled ? 2.3 : 1;
+      break;
+    case 'glare':
+      starOptics.glare.value = enabled ? 1 : 0;
+      break;
+    case 'spikes':
+      starOptics.spikes.value = enabled ? 1 : 0;
+      break;
+    case 'streaks':
+      state.showStreaks = enabled;
+      break;
+    case 'worldGlow':
+      state.showGlow = enabled;
+      break;
+    case 'clouds':
+      worldOptions.clouds = enabled;
+      break;
+    case 'brightLight':
+      worldOptions.fill.value = enabled ? 0.42 : 0;
       break;
     case 'blackHoles':
       state.showBlackHoles = enabled;
@@ -1879,11 +1920,30 @@ function setView(key, enabled) {
       bloomPass.enabled = enabled;
       break;
     case 'dither': dither.pass.enabled = enabled; break;
+    case 'previews': break;
     case 'music': ambient.setMuted(!enabled); break;
     default: return false;
   }
   return true;
 }
+
+const studio = new PortraitStudio({
+  renderer,
+  skyClear: SKY,
+  describe: createLooks({
+    bodyByKey: BODY_BY_KEY,
+    moonSpec,
+    textures: () => textures,
+    exoSystem: () => exoSystem,
+    destOf: (key) => destByKey.get(key),
+    starProfile,
+    pairOf,
+    craftSpec: (key) => (craftKeyOf(key) ? craftField.get(craftKeyOf(key))?.spec : null),
+    holeSpec: (key) => blackHoles.get(key)?.spec ?? (destByKey.get(key)?.kind === 'black-hole' ? destByKey.get(key).spec : null),
+    deepObjects,
+    galaxyFrame: (dest) => dest.cosmic ?? (dest.galaxyIndex === undefined ? cosmos.milkyWay : cosmos._catalogFrame(dest.galaxyIndex)),
+  }),
+});
 
 ui = createExplorerUI({
   root: $('ui-root'),
@@ -1957,6 +2017,9 @@ ui = createExplorerUI({
   orbitNearest,
     satellitesOf,
     bodyName,
+    orbitOrder,
+    portraitLive: (key, canvas) => studio.show(key, canvas),
+    portraitStill: (key, canvas) => studio.still(key, canvas),
     galaxyRecord(key) {
       const dest = destByKey.get(key);
       if (dest?.cosmic) {
@@ -4502,6 +4565,7 @@ function frame(now) {
     pixelRatio: drawRatio(),
     exposure: state.exposure,
     steps: platform.mobile ? 28 : 44,
+    visible: state.showNebulae !== false,
     sky: skyClear,
   });
   skyTint.set(skyLookFrom(cam));
@@ -4522,8 +4586,8 @@ function frame(now) {
     && groundPlanet.material.uniforms.uOvercastSeen.value < 0.5;
   sun.group.visible = !decked;
   if (exoSystem) exoSystem.star.group.visible = !decked;
-  milkyWay.mesh.visible = panoramaFade > 0.03 && starsLeft > 0.02;
-  milkyWay.update({ exposure: 0.55, intensity: 0.5 * panoramaFade * starsLeft, atmosphere: null });
+  milkyWay.mesh.visible = state.showMilkyWay !== false && panoramaFade > 0.03 && starsLeft > 0.02;
+  milkyWay.update({ exposure: 0.55, intensity: 0.5 * panoramaFade * starsLeft * (state.skyGain ?? 1), atmosphere: null });
 
   // A narrower field is a bigger telescope. The same starlight falls across more
   // pixels, so fainter stars lift out of the background the further you zoom —
@@ -4544,6 +4608,8 @@ function frame(now) {
     viewPxPerRad: renderer.domElement.clientHeight
       / (2 * Math.tan((camera.fov * Math.PI) / 360)),
   });
+
+  if (state.showMilkyWay === false) deepField.milkyWay.points.visible = false;
 
   cosmos.update({
     cameraWorld: cam,
@@ -4635,6 +4701,7 @@ function frame(now) {
     }
   }
   renderFrame();
+  studio.tick(now);
   renderedFrames++;
   const frameGL = renderer.getContext();
   gpuFrameFences.push(frameGL.fenceSync(frameGL.SYNC_GPU_COMMANDS_COMPLETE, 0));
@@ -4724,6 +4791,7 @@ function visitTestBiome(id) {
 const testWorldGuide = createTestWorldGuide(visitTestBiome, setTestLighting);
 
 window.cosminova = {
+  studio,
   ready: false,
   testSites: TEST_SITES,
   visitTestBiome,

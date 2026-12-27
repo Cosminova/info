@@ -35,6 +35,7 @@ import {
   ShaderMaterial,
   Sphere,
   SphereGeometry,
+  SRGBColorSpace,
   SrcColorFactor,
   Vector3,
   Vector4,
@@ -229,6 +230,43 @@ function basinUniforms(spec) {
   return {
     uBasinFreq: { value: spec.basinFreq ?? 2.6 },
     uBasinDepth: { value: spec.basinDepth ?? (eligible ? 0.22 * scale : 0) },
+  };
+}
+
+/** What the settings change on every world at once. */
+export const worldOptions = {
+  /** Light added to what the sun does not reach, for seeing rather than for realism. */
+  fill: { value: 0 },
+  clouds: true,
+};
+
+/**
+ * The colours of worlds whose best maps are black and white, dark ground to
+ * bright, from the spacecraft photographs that are in colour. Only the hue is
+ * taken; how light each place is stays the map's.
+ */
+const MAP_TONES = {
+  io: [[0.4, 0.2, 0.1], [0.88, 0.7, 0.36], [0.98, 0.94, 0.78]],
+  europa: [[0.5, 0.31, 0.2], [0.8, 0.71, 0.58], [0.93, 0.93, 0.92]],
+  ganymede: [[0.36, 0.3, 0.24], [0.6, 0.53, 0.45], [0.88, 0.87, 0.85]],
+  callisto: [[0.26, 0.21, 0.16], [0.45, 0.38, 0.31], [0.82, 0.78, 0.72]],
+  titan: [[0.5, 0.3, 0.12], [0.76, 0.52, 0.24], [0.9, 0.7, 0.42]],
+  pluto: [[0.3, 0.15, 0.08], [0.72, 0.55, 0.42], [0.95, 0.89, 0.81]],
+  charon: [[0.42, 0.25, 0.19], [0.6, 0.56, 0.52], [0.78, 0.76, 0.74]],
+  iapetus: [[0.28, 0.18, 0.11], [0.62, 0.54, 0.46], [0.93, 0.91, 0.87]],
+  enceladus: [[0.6, 0.7, 0.78], [0.86, 0.9, 0.94], [1, 1, 1]],
+  dione: [[0.52, 0.49, 0.46], [0.75, 0.73, 0.7], [0.95, 0.95, 0.95]],
+  rhea: [[0.5, 0.46, 0.42], [0.73, 0.7, 0.66], [0.95, 0.94, 0.92]],
+};
+
+function toneUniforms(key) {
+  const tones = MAP_TONES[key];
+  const [dark, mid, light] = tones ?? [[1, 1, 1], [1, 1, 1], [1, 1, 1]];
+  return {
+    uToned: { value: tones ? 1 : 0 },
+    uToneDark: { value: new Color().setRGB(...dark, SRGBColorSpace) },
+    uToneMid: { value: new Color().setRGB(...mid, SRGBColorSpace) },
+    uToneLight: { value: new Color().setRGB(...light, SRGBColorSpace) },
   };
 }
 
@@ -981,6 +1019,13 @@ const FRAGMENT = /* glsl */ `
 
   uniform float uRadius;
   uniform sampler2D uColourMap;
+  uniform float uToned;
+  uniform vec3 uToneDark;
+  uniform vec3 uToneMid;
+  uniform vec3 uToneLight;
+  uniform float uFill;
+  uniform sampler2D uCloudMap;
+  uniform float uHasClouds;
   uniform sampler2D uNightMap;
   uniform sampler2D uOceanMap;
   uniform sampler2D uDemMap;
@@ -1118,6 +1163,16 @@ uniform float uWaveTime;
     return textureGrad(map, uv, gx * grow, gy * grow);
   }
 
+  /** Gives a black and white map its world's colours, against its own average brightness. */
+  vec3 toned(vec3 grey) {
+    if (uToned < 0.5) return grey;
+    const vec3 weigh = vec3(0.2126, 0.7152, 0.0722);
+    float l = dot(grey, weigh);
+    float x = l / max(dot(textureLod(uColourMap, vec2(0.5), 20.0).rgb, weigh), 0.01);
+    vec3 hue = x < 1.0 ? mix(uToneDark, uToneMid, smoothstep(0.15, 1.0, x)) : mix(uToneMid, uToneLight, smoothstep(1.0, 2.6, x));
+    return hue * (l / max(dot(hue, weigh), 0.02));
+  }
+
   /**
    * Colour-map sample that does not pinch at the poles.
    *
@@ -1133,16 +1188,16 @@ uniform float uWaveTime;
     float halfTexel = 0.5 / float(textureSize(uColourMap, 0).y);
     vec2 clamped = vec2(uv.x, clamp(uv.y, halfTexel, 1.0-halfTexel));
     vec3 albedo = wrapTexture(uColourMap, clamped).rgb;
-    if (uPolarSmooth < 0.01) return albedo;
+    if (uPolarSmooth < 0.01) return toned(albedo);
     float pole = smoothstep(0.55, 0.80, abs(dir.y));
-    if (pole < 0.01) return albedo;
+    if (pole < 0.01) return toned(albedo);
     vec3 ring = vec3(0.0);
     for (int i = 0; i < 8; i++) {
       float u = (float(i) + 0.5) / 8.0;
       ring += texture2D(uColourMap, vec2(u, clamped.y)).rgb;
     }
     ring *= 0.125;
-    return mix(albedo, ring, pole * uPolarSmooth);
+    return toned(mix(albedo, ring, pole * uPolarSmooth));
   }
 
   /**
@@ -1574,7 +1629,7 @@ uniform float uWaveTime;
       float mapTexel = 6.2831853 / float(textureSize(uColourMap, 0).x);
       float own = uOwnTexture * smoothstep(1.5, 0.3, pixelAngle / mapTexel);
       if (own > 0.0) {
-        vec3 broad = textureLod(uColourMap, vec2(uv.x, clamp(uv.y, 0.0001, 0.9999)), 6.0).rgb * uAlbedoBoost;
+        vec3 broad = toned(textureLod(uColourMap, vec2(uv.x, clamp(uv.y, 0.0001, 0.9999)), 6.0).rgb) * uAlbedoBoost;
         float freq = uErosionFreq * 0.7;
         int octaves = int(clamp(log2(0.5 / max(pixelAngle * freq, 1e-12)), 1.0, 9.0));
         float mottle = fbmd(dir * freq + 31.0, octaves, 2.03, 0.6).x;
@@ -1801,11 +1856,34 @@ uniform float uWaveTime;
     float night = 1.0 - sunVis;
     float bounce = max(dot(normal, uShineDir), 0.0) * uShine * night;
     colour += albedo * uShineColour * uSunIntensity * bounce;
+    // Bright lighting: a lamp at the camera for what the sun does not reach.
+    if (uFill > 0.0) colour += albedo * uFill * (1.0 - 0.75 * sunVis) * (0.3 + 0.7 * max(dot(normal, view), 0.0));
 
     // Sun glint off water. The mask comes from a measured ocean map where there
     // is one and from the flooded terrain where there is not, so an invented
     // world gets the same highlight as Earth does.
     float water = uHasOcean > 0.5 ? wrapTexture(uOceanMap, uv).r : wet;
+    // The real clouds of a world photographed from orbit, laid over the ground
+    // and gone by the time the camera is down among where they would be.
+    float overcast = 0.0;
+    if (uHasClouds > 0.5) {
+      float high = smoothstep(45.0, 160.0, length(uCameraLocal) - uRadius);
+      if (high > 0.0) {
+        // Seen a few kilometres above the ground they are over, and their
+        // shadow falls a little further from the sun.
+        vec2 lift = vec2(dot(view, normalize(cross(vec3(0.0, 1.0, 0.0), dir))), view.y) * 0.0009;
+        float map = wrapTexture(uCloudMap, vec2(uv.x + lift.x, uv.y + lift.y)).r;
+        // Torn finer than the photograph goes, once its texels are wide.
+        float texel = 6.2831853 / float(textureSize(uCloudMap, 0).x);
+        float torn = smoothstep(1.2, 0.2, pixelAngle / texel);
+        if (torn > 0.0) map *= 1.0 + torn * (fbmd(dir * 900.0, 5, 2.1, 0.6).x * 1.1 - 0.05);
+        overcast = smoothstep(0.1, 0.78, map) * high;
+        vec3 toSun = uSunDir - dir * dot(uSunDir, dir);
+        vec2 thrown = vec2(dot(toSun, normalize(cross(vec3(0.0, 1.0, 0.0), dir))), toSun.y) * 0.0016;
+        float shadow = smoothstep(0.15, 0.85, wrapTexture(uCloudMap, uv + thrown).r) * high;
+        colour *= 1.0 - 0.5 * shadow * sunVis;
+      }
+    }
     if (water > 0.001 && uSpecular > 0.0) {
       // Waves: a long swell and a short chop, drifting in different directions,
       // drawn into the normal where a pixel is small enough to show them. Past
@@ -1866,9 +1944,23 @@ uniform float uWaveTime;
         colour = mix(colour, sky, clamp(mirror, 0.0, 0.7) * water);
       }
       vec3 halfway = normalize(uSunDir + view);
-      float sharp = mix(90.0, 260.0, clamp(waveVis * 1.5, 0.0, 1.0));
-      float spec = pow(max(dot(waveNormal, halfway), 0.0), sharp) * mix(0.55, 1.0, sharp / 260.0);
-      colour += uSunColour * spec * water * uSpecular * step(0.001, lit) * (1.0 + 1.4 * waveVis) * (1.0 - clamp(crestFoam, 0.0, 1.0));
+      float turned = max(dot(waveNormal, halfway), 0.0);
+      float spec = pow(turned, 260.0) * (1.0 + 1.4 * waveVis);
+      // From orbit it is a broad sheen, brightest where the wind is slack, with
+      // no edge to it: the waves under a pixel face every way.
+      float sheen = 0.0;
+      if (waveVis < 0.99) {
+        float slack = fbmd(dir * 26.0 + 5.0, 4, 2.2, 0.6).x;
+        sheen = pow(turned, 26.0) * 0.1 + pow(turned, 90.0) * 0.16 * (1.0 + 0.7 * slack) + pow(turned, 420.0) * 0.16;
+      }
+      vec3 glint = mix(uSunColour * vec3(1.0, 0.93, 0.8) * sheen * 1.5, uSunColour * spec, clamp(waveVis * 1.5, 0.0, 1.0));
+      colour += glint * water * uSpecular * step(0.001, lit) * (1.0 - clamp(crestFoam, 0.0, 1.0));
+    }
+
+    if (overcast > 0.001) {
+      float shade = max(dot(dir, uSunDir), 0.0);
+      vec3 cloudLit = uSunColour * uSunIntensity * (pow(shade, 0.85) * 0.95 * eclipse + 0.012);
+      colour = mix(colour, cloudLit, overcast * 0.94);
     }
 
     if (uTestWorld > 0.5) {
@@ -2634,6 +2726,8 @@ export class Planet {
         uColourMap: { value: null },
         uNightMap: { value: null },
         uOceanMap: { value: null },
+        uCloudMap: { value: null },
+        uHasClouds: { value: 0 },
         uDemMap: { value: null },
         uNormalMap: { value: null },
         uDem: { value: [0, 0, 1 / 2048, 1 / 1024] },
@@ -2644,6 +2738,8 @@ export class Planet {
         uHasNight: { value: 0 },
         uHasOcean: { value: 0 },
         ...paletteUniforms(spec),
+        ...toneUniforms(spec.key),
+        uFill: worldOptions.fill,
         uDemStrength: { value: spec.demStrength ?? 1 },
         uCraterFreq: { value: spec.craterFreq ?? 400 },
         uCraterOctaves: { value: 0 },
@@ -3143,6 +3239,10 @@ export class Planet {
     this.material.uniforms.uTerrainShadows.value = enabled ? 1 : 0;
   }
 
+  setCloudMap(texture) {
+    this.material.uniforms.uCloudMap.value = texture;
+  }
+
   setOceanMap(texture) {
     this.material.uniforms.uOceanMap.value = texture;
     this.material.uniforms.uHasOcean.value = texture ? 1 : 0;
@@ -3466,6 +3566,9 @@ export class Planet {
     if (tideDir) u.uTideDir.value.copy(tideDir);
 
     const spec = this.spec;
+    u.uCloudCover.value = worldOptions.clouds ? spec.cloudCover ?? 0 : 0;
+    if (this.cloudVolume) this.cloudVolume.visible = worldOptions.clouds;
+    u.uHasClouds.value = worldOptions.clouds && u.uCloudMap.value ? 1 : 0;
     const distance = Math.max(cameraLocal.length() - this.radius, 1e-4);
     // Quality enters the surface shader as a lie about how sharp the screen is.
     // Every procedural term picks its octave count from the angular size of a

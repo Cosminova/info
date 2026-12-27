@@ -67,11 +67,11 @@ export function bodyFor({ cls, teff, radiusSol, massSol, close }, seedName) {
 
 /** The name of what one of a system's suns is, for people. */
 export function describeSun({ cls, whiteDwarf, teff, radiusSol, massSol }) {
-  const mass = `${massSol?.toFixed(massSol < 10 ? 1 : 0)} M\u2609`;
+  const mass = `${massSol?.toFixed(massSol < 10 ? 1 : 0)} \u00d7 Sun`;
   if (cls === 'black-hole') return `Black hole, ${mass}`;
   if (cls === 'neutron-star') return `Neutron star, ${mass}`;
   if (whiteDwarf || cls === 'white-dwarf') return 'White dwarf';
-  return `${Math.round(teff).toLocaleString('en-US')} K star, ${radiusSol.toFixed(2)} R\u2609`;
+  return `${Math.round(teff).toLocaleString('en-US')} K star, ${radiusSol.toFixed(2)} \u00d7 the Sun\u2019s size`;
 }
 
 /**

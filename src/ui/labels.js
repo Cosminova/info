@@ -107,7 +107,9 @@ export function createLabelLayer(container) {
 
     for (const candidate of candidates) {
       if (used >= budget) break;
-      const offset = Math.min(candidate.pixels * 0.5 + 8, 40);
+      // Something that fills the view needs no name on it; it is named below.
+      if (candidate.pixels > 150) continue;
+      const offset = candidate.pixels + 10;
       // Where the block will actually land: to the right of the anchor, centred
       // on it vertically, which is what the transform below does.
       const x0 = candidate.sx + offset;

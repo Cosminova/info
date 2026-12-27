@@ -53,6 +53,7 @@ const HOME_PARAM = new URLSearchParams(window.location.search).get('home');
 const SUBJECTS = [
   {
     name: 'm87',
+    caption: ['M87*', 'A black hole of 6.5 billion suns'],
     // A black hole needs no imagery, so this one goes live almost at once.
     frame: (api) => {
       api.lookAtBlackHole('m87-star', 30);
@@ -61,6 +62,7 @@ const SUBJECTS = [
   },
   {
     name: 'saturn',
+    caption: ['Saturn', 'Rings of ice, 280,000 km across'],
     detail: 'saturn',
     frame: (api) => {
       api.lookFromSun('saturn', 4.2, 45, 26);
@@ -69,6 +71,7 @@ const SUBJECTS = [
   },
   {
     name: 'earth-ground',
+    caption: ['Earth', 'Dawn, from the edge of the air'],
     detail: 'earth',
     // Standing on a world rather than orbiting one: the drift below turns the
     // heading instead of the orbit, so the horizon pans past at dawn.
@@ -193,6 +196,13 @@ export function createHome() {
   const backdrop = document.getElementById('home-backdrop');
   const button = document.getElementById('home-start');
   const subject = pickSubject();
+  const [place, about] = subject.caption;
+  const caption = document.createElement('p');
+  caption.className = 'home-caption';
+  const strong = document.createElement('strong');
+  strong.textContent = place;
+  caption.append(strong, about);
+  root.append(caption);
 
   // Loaded through an Image so the fade begins on a picture that is ready to be
   // shown rather than on one still arriving, which on a slow connection is the
@@ -376,7 +386,7 @@ export function createHome() {
     goLive(api);
     // The wording the device can actually be told to do, the way the rest of
     // the interface words itself.
-    button.textContent = platform.touch ? 'Tap to start' : 'Click to start';
+    button.textContent = 'Begin';
     // So that a keyboard has the way in under its hands: the button is a real
     // one, so Enter and Space already work once it is focused.
     button.focus({ preventScroll: true });

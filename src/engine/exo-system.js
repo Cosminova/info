@@ -240,6 +240,43 @@ function hostPosition(system) {
   return dir;
 }
 
+function ringedWorld(spec, name) {
+  const roll = hashAngle(`${name}:rings`);
+  return (spec.banding && spec.aAu > 0.6 && roll < Math.PI * 1.1)
+    || (!spec.banding && spec.aAu > 0.3 && roll < Math.PI * 0.16);
+}
+
+/** Gives a planet its rings. */
+export function dressRings(planet, spec, name) {
+  const rings = ringSystemFor(spec, hashName(`${name}:rings`));
+  planet.spin.add(rings.mesh);
+  planet.setRings(rings.texture, rings.innerKm, rings.outerKm);
+  return rings;
+}
+
+function moonSpecOf(system, entry, planet) {
+  const described = describePlanet(
+    { name: entry.name, radiusEarth: entry.radiusEarth ?? 0.2, massEarth: entry.massEarth },
+    { starTeff: system.teff, aAu: planet.aAu },
+  );
+  return specFromMoon(entry, described, planet.key);
+}
+
+/** What one world of a system looks like, without building the system. */
+export function previewSpec(system, key) {
+  for (const entry of system.planets ?? []) {
+    const own = exoKey(entry.name) === key;
+    const moon = own ? null : entry.moons?.find((m) => exoKey(m.name) === key);
+    if (!own && !moon) continue;
+    const aAu = entry.aAu ?? (entry.periodDays ? Math.cbrt((entry.periodDays / 365.25) ** 2 * (system.massSol || 1)) : 0.5);
+    const described = describePlanet(entry, { starTeff: system.teff, aAu: entry.aAu });
+    const spec = { ...specFromPlanet(entry, described, `star:${system.host}`), ...PORTRAITS[entry.name], aAu };
+    if (moon) return { spec: moonSpecOf(system, moon, spec), ringName: null };
+    return { spec, ringName: ringedWorld(spec, entry.name) ? entry.name : null };
+  }
+  return null;
+}
+
 /**
  * Instantiates one planetary system around its host. Only one of these is
  * kept alive at a time: there are thousands of systems and each planet is a
@@ -306,30 +343,18 @@ export class ExoSystem {
       const item = { spec, planet, centre, angle0: hashAngle(entry.name), moons: [] };
       // Giants out past where ice survives; a hot Jupiter's would have boiled off.
       // A rocky world keeps one now and then too, from a moon torn apart.
-      const ringRoll = hashAngle(`${entry.name}:rings`);
-      const ringed = (spec.banding && spec.aAu > 0.6 && ringRoll < Math.PI * 1.1)
-        || (!spec.banding && spec.aAu > 0.3 && ringRoll < Math.PI * 0.16);
+      const ringed = ringedWorld(spec, entry.name);
       // An axial tilt, so the star climbs above the equator through the year.
       // Untilted, rings in the equator would be lit edge-on forever, and black.
       const tilt = (ringed ? 0.22 + hashAngle(`${entry.name}:tilt`) / 14 : hashAngle(`${entry.name}:tilt`) / 18)
         * (hashAngle(`${entry.name}:tilt-sign`) < Math.PI ? 1 : -1);
       planet.spin.quaternion.setFromAxisAngle(TILT_AXIS.set(Math.cos(item.angle0), 0, Math.sin(item.angle0)), tilt);
       if (ringed) {
-        item.rings = ringSystemFor(spec, hashName(`${entry.name}:rings`));
-        planet.spin.add(item.rings.mesh);
-        planet.setRings(item.rings.texture, item.rings.innerKm, item.rings.outerKm);
+        item.rings = dressRings(planet, spec, entry.name);
       }
       this.planets.push(item);
       for (const moonEntry of entry.moons ?? []) {
-        const moonDesc = describePlanet(
-          {
-            name: moonEntry.name,
-            radiusEarth: moonEntry.radiusEarth ?? 0.2,
-            massEarth: moonEntry.massEarth,
-          },
-          { starTeff: system.teff, aAu: spec.aAu },
-        );
-        const moonSpec = specFromMoon(moonEntry, moonDesc, spec.key);
+        const moonSpec = moonSpecOf(system, moonEntry, spec);
         moonSpec.orbitKm = (moonEntry.aAu || 0.002) * AU_KM;
         moonSpec.orbitDays = moonEntry.periodDays || 3 + hashAngle(moonEntry.name);
         const moon = new Planet(moonSpec);

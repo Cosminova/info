@@ -28,6 +28,8 @@ import { createQualityPanel } from './quality-panel.js';
 import { createFlightControls } from './flight-controls.js';
 import { createIntro } from './intro.js';
 import { VIEW_GROUPS } from './view-options.js';
+import { createPreview, portrait } from './preview.js';
+import { createStrip, snugName } from './strip.js';
 import { AU_KM, formatDistance } from '../engine/units.js';
 import { platform } from '../engine/platform.js';
 import { CLUSTER_LABELS, NEBULA_LABELS, NEUTRON_LABELS } from '../engine/deep-objects.js';
@@ -248,7 +250,10 @@ export function createExplorerUI(config) {
     onChange: (value) => setCameraMode(value),
   });
 
-  const navActions = el('div', { class: 'obj-actions' });
+  // The keys, on the buttons: an attribute drawn by the stylesheet, so the
+  // buttons still read as their names.
+  for (const [i, action] of ['nav.orbit', 'nav.roam', 'nav.land', 'ship.toggle'].entries()) modeControl.buttons[i].dataset.shortcut = action;
+
   const quickList = el('div', { class: 'quick-list' });
 
   const navPanel = registerPanel('navigation', panel({
@@ -257,12 +262,8 @@ export function createExplorerUI(config) {
     collapsed: false,
     onToggle: (collapsed) => prefs.set('collapsed.navigation', collapsed),
     body: [
-      el('div', { class: 'section-title', text: 'Camera mode' }),
-      modeControl.root,
-      el('div', { class: 'section' }, [
-        el('div', { class: 'section-title', text: 'Destinations' }),
-        quickList,
-      ]),
+      el('div', { class: 'section-title', text: 'Destinations' }),
+      quickList,
       el('div', { class: 'section' }, [
         el('div', { class: 'section-title', text: 'Views' }),
         el('div', { class: 'obj-actions', style: { borderTop: '0', paddingTop: '0', marginTop: '0' } }, [
@@ -417,7 +418,7 @@ export function createExplorerUI(config) {
 
   registerPanel('display', panel({
     id: 'display',
-    title: 'Display',
+    title: 'Visuals',
     body: [
       exposureSlider.root,
       el('div', { class: 'section' }, [
@@ -435,11 +436,12 @@ export function createExplorerUI(config) {
 
   // ---- inspector
 
+  const heroSlot = el('div', { class: 'obj-hero' });
   const inspector = createInspector({ onAction: (action) => runAction(action) });
   const inspectorPanel = registerPanel('inspector', panel({
     id: 'inspector',
     title: 'Object',
-    body: [inspector.root],
+    body: [heroSlot, inspector.root],
   }), regionRight);
 
   // ---- system panel: the satellites of whatever system you are in
@@ -496,7 +498,6 @@ export function createExplorerUI(config) {
       railToggle,
       el('div', { class: 'brand' }, [
         el('span', { class: 'brand-name', text: 'COSMINOVA' }),
-        el('span', { class: 'brand-sub', text: 'universe explorer' }),
       ]),
       search.root,
       el('div', { class: 'topbar-spacer' }),
@@ -527,7 +528,8 @@ export function createExplorerUI(config) {
   // Between the readouts and the buttons, so switching to a flight mode makes
   // the controls appear next to the speed and altitude they change.
   const flight = createFlightControls({ controls, prefs });
-  append(regionBottom, [hud.root, flight.root, bottomRight]);
+  const bottomCenter = el('div', { class: 'bottom-center' }, [flight.root, el('div', { class: 'mode-dock takes-pointer' }, [modeControl.root])]);
+  append(regionBottom, [hud.root, bottomCenter, bottomRight]);
 
   /*
    * Immersive mode fades the whole interface out, and on a desktop F11 brings it
@@ -577,7 +579,7 @@ export function createExplorerUI(config) {
     { id: 'catalog', label: 'Catalog', icon: 'catalog', action: 'dialog' },
     { id: 'bookmarks', label: 'Bookmarks', icon: 'bookmark', action: 'panel' },
     'sep',
-    { id: 'display', label: 'Display', icon: 'eye', action: 'panel' },
+    { id: 'display', label: 'Visuals', icon: 'eye', action: 'panel' },
     { id: 'quality', label: 'Performance', icon: 'gauge', action: 'panel' },
     { id: 'settings', label: 'Settings', icon: 'settings', action: 'dialog' },
     { id: 'help', label: 'Help', icon: 'help', action: 'dialog' },
@@ -595,7 +597,8 @@ export function createExplorerUI(config) {
         else toggleDialog(entry.id);
       },
     }, [icon(entry.icon), el('span', { class: 'rail-label', text: entry.short ?? entry.label })]);
-    button.dataset.tip = entry.label;
+    // Under a pointer the rail opens and shows the name itself.
+    button.setAttribute('aria-label', entry.label);
     railItems.set(entry.id, button);
     return button;
   }));
@@ -625,6 +628,7 @@ export function createExplorerUI(config) {
     return made;
   }
 
+  let preview = null;
   function toggleDialog(id, force) {
     const made = dialogs.get(id);
     if (!made) return;
@@ -633,6 +637,7 @@ export function createExplorerUI(config) {
     // starfield are illegible.
     for (const [otherId, other] of dialogs) if (otherId !== id) show(other.root, false);
     show(made.root, next);
+    if (next) preview?.close();
     if (id === 'catalog' && next) buildCatalog();
     syncRail();
   }
@@ -657,7 +662,7 @@ export function createExplorerUI(config) {
            */
           el('div', { class: 'section-title', text: 'Getting somewhere' }),
           el('p', { class: 'prose', html:
-            `Open the <b>Catalog</b>${TOUCH ? '' : ' (<b>C</b>)'} to browse by kind \u2014 star systems, exoplanets, black holes, `
+            `${TOUCH ? 'Tap' : 'Click'} anything in the sky for a preview of it and its system, then travel or stay; a second ${TOUCH ? 'tap' : 'click'} goes straight there. Or open the <b>Catalog</b>${TOUCH ? '' : ' (<b>C</b>)'} to browse by kind \u2014 star systems, exoplanets, black holes, `
             + 'neutron stars, nebulae, star clusters, galaxies \u2014 and pick one to fly to it. '
             + 'Or type a name into the search box at the top \u2014 any of five thousand stars, '
             + 'the named moons, a few thousand galaxies, or a planet around another sun. '
@@ -683,9 +688,8 @@ export function createExplorerUI(config) {
             '<b>Orbit</b> circles whatever is selected \u2014 the mode you arrive in. '
             + (TOUCH
               ? '<b>Fly</b> lets go of it completely and you travel on your own with the <b>flight pad</b>: no target, no orbit, anywhere. '
-              : '<b>Fly</b> (or <b>F</b>) lets go of it completely and you travel on your own with <b>W A S D</b>, <b>E</b> up and <b>Q</b> down: no target, no orbit, anywhere. ')
+              : '<b>Fly</b> (or <b>R</b>) lets go of it completely and you travel on your own with <b>W A S D</b>, <b>Space</b> up, <b>Shift</b> down and <b>Z</b> to boost. Travel to something while flying and you arrive still flying. ')
             + 'Near a world the horizon stays level, like flying over ground. '
-            + '<b>Track</b> thrusts while keeping the selected body centred. '
             + (TOUCH
               ? 'Drag turns you on the spot, pinch sets your speed, and how fast you go '
               : 'Drag turns you on the spot, the wheel sets your speed, and how fast you go ')
@@ -704,12 +708,12 @@ export function createExplorerUI(config) {
           el('p', { class: 'prose', html: TOUCH
             ? '<b>Drag</b> orbits the target. <b>Two fingers</b> dragged together look around instead. '
               + '<b>Pinch</b> zooms exponentially and keeps coasting, from metres above a crater out past the Local Group. '
-              + '<b>Tap</b> selects and travels, <b>double tap</b> closes in further, and <b>press and hold</b> opens the object menu. '
+              + '<b>Tap</b> shows a preview, <b>double tap</b> travels, and <b>press and hold</b> opens the object menu. '
               + 'The <b>flight pad</b> at the bottom of the screen thrusts, climbs and dives, and <b>Boost</b> beside it flies four times and walks ten times faster.'
             : '<b>Drag</b> orbits the target. <b>Right-drag</b> or <b>shift-drag</b> looks around. '
               + '<b>Scroll</b> zooms exponentially and keeps coasting, from metres above a crater out past the Local Group. '
-              + '<b>Click</b> selects and travels; <b>right-click</b> opens the object menu. '
-              + '<b>W A S D</b> with <b>Q</b>/<b>E</b> flies and <b>shift</b> boosts. On foot, holding a key speeds up to sixty times walking pace. '
+              + '<b>Click</b> shows a preview, <b>double-click</b> travels; <b>right-click</b> opens the object menu. '
+              + 'In Fly, <b>W A S D</b> moves, <b>Space</b> and <b>Shift</b> go up and down, and <b>Z</b> boosts. On foot, holding a key speeds up to sixty times walking pace. '
               + 'Hover any control to be told what it does.' }),
           el('div', { class: 'section-title', text: 'What you are looking at' }),
           el('p', { class: 'prose', text:
@@ -917,6 +921,39 @@ export function createExplorerUI(config) {
         ]),
       ]),
     ]);
+  }
+
+  // ------------------------------------------------------------------- preview
+
+  preview = createPreview({
+    hooks,
+    resolveWorld,
+    describeFor: (key, resolved) => describeFor(key, resolved),
+    systemOf(key, resolved) {
+      const { rootKey, rootResolved } = rootOf(resolved);
+      // A moon is shown among its planet's moons, not lost among everything the star has.
+      const near = resolved.spec?.parent && resolved.spec.parent !== rootKey ? resolveWorld(resolved.spec.parent) : null;
+      const home = near ? { key: resolved.spec.parent, name: near.name } : { key: rootKey, name: rootResolved.name };
+      return { root: home, members: hooks.satellitesOf(home.key) };
+    },
+    onTravel: (key) => hooks.selectTarget(key, { fly: true }),
+  });
+  regionCenter.append(preview.root);
+
+  let lastPick = { key: null, at: 0 };
+  /** Something in the view was clicked, or nothing was: look at it first, and go on a second click. */
+  function pickedInView(key) {
+    if (!key) {
+      preview.close();
+      return;
+    }
+    const now = performance.now();
+    const again = lastPick.key === key && now - lastPick.at < 450;
+    lastPick = { key, at: now };
+    if (again || !prefs.get('view.previews', true)) {
+      preview.close();
+      hooks.selectTarget(key, { fly: true });
+    } else if (!preview.open(key)) hooks.selectTarget(key, { fly: true });
   }
 
   // -------------------------------------------------------------------- notice
@@ -1141,9 +1178,8 @@ export function createExplorerUI(config) {
     return svg;
   }
 
-  function buildSystemTree(resolved) {
-    if (!resolved) return;
-    const spec = resolved.spec;
+  /** The top of whatever `resolved` belongs to: its planet's star, its star's black hole. */
+  function rootOf(resolved) {
     // The system shown is the one you are in: the primary of a moon, or the body
     // itself when it has satellites of its own. A planet of another star names
     // its host the same way a moon names its planet, so arriving at one of those
@@ -1152,11 +1188,18 @@ export function createExplorerUI(config) {
     let rootKey=resolved.key, rootResolved=resolved;
     const ancestors=new Set();
     for(let i=0;i<4;i++){
-      const parent=rootResolved?.spec?.parent ?? (rootResolved?.dest?.system?.hole ? `bh:${rootResolved.dest.system.hole}` : null);
+      const system=rootResolved?.dest?.system;
+      const parent=rootResolved?.spec?.parent ?? (rootResolved?.dest?.kind==='exo-planet' ? `star:${system.host}` : system?.hole ? `bh:${system.hole}` : null);
       if(!parent||ancestors.has(parent))break;
       const next=resolveWorld(parent);if(!next)break;
       ancestors.add(rootKey);rootKey=parent;rootResolved=next;
     }
+    return {rootKey,rootResolved};
+  }
+
+  function buildSystemTree(resolved) {
+    if (!resolved) return;
+    const {rootKey,rootResolved}=rootOf(resolved);
     const collect=(key,seen=new Set(),depth=0)=>{
       if(depth>3||seen.has(key))return [];
       const next=new Set(seen).add(key);
@@ -1166,13 +1209,7 @@ export function createExplorerUI(config) {
     const signature=JSON.stringify([rootKey,state.target,members]);
     reconcile(systemTree,signature,()=>{
       const preview=(row)=>{
-        const obj=resolveWorld(row.key),kind=obj?.kind ?? (row.note?.includes('star')?'star':'body');
-        const palette=obj?.spec?.palette;
-        const rgb=palette?.[0]??(kind==='star'?[1,.75,.35]:[.4,.5,.6]);
-        const tint=`rgb(${rgb.map(c=>Math.round(c*255)).join(',')})`;
-        const icon=el('span',{class:`system-preview-orb ${kind}`,'aria-hidden':'true'});
-        icon.style.setProperty('--body-tint',tint);
-        return el('button',{type:'button',class:'system-preview-item',title:row.name,onClick:()=>hooks.selectTarget(row.key,{fly:true})},[icon,el('span',{text:row.name})]);
+        return el('button',{type:'button',class:'system-preview-item',title:row.name,onClick:()=>hooks.selectTarget(row.key,{fly:true})},[portrait(hooks,row.key,128),snugName(row.name)]);
       };
       const render=(row,depth=0)=>el('div',{class:'system-branch'},[
         el('button',{type:'button',class:`btn is-quiet tree-kid${state.target===row.key?' is-active':''}`,onClick:()=>hooks.selectTarget(row.key,{fly:true})},[
@@ -1180,11 +1217,11 @@ export function createExplorerUI(config) {
         ...(row.children?.length?[el('div',{class:'tree-kids'},row.children.map(child=>render(child,depth+1)))]:[])
       ]);
       const root={key:rootKey,name:rootResolved.name,radiusKm:rootResolved.radius,children:members};
-      const previews=[root,...members.flatMap(row=>[row,...row.children])].slice(0,30);
+      const previews=[root,...members.flatMap(row=>[row,...row.children])];
       return [el('details',{class:'system-previews',open:true},[
         el('summary',{text:'System preview'}),
         systemOrrery(root,rootResolved),
-        el('div',{class:'system-preview-strip'},previews.map(preview))]),render(root)];
+        createStrip(el('div',{class:'system-preview-strip'},previews.map(preview))).root]),render(root)];
     });
   }
 
@@ -1300,6 +1337,7 @@ export function createExplorerUI(config) {
       if (menu.isOpen) return menu.close();
       if (search.isOpen) return search.close();
       if (anyDialogOpen()) { for (const [id] of dialogs) toggleDialog(id, false); return; }
+      if (preview.key) return preview.close();
       if (isImmersive()) return setImmersive(false);
       if (controls.flying) controls.stopFlight();
       return undefined;
@@ -1481,8 +1519,7 @@ export function createExplorerUI(config) {
       hud.set('target', resolved?.name ?? state.target);
       hud.set('distance', formatDistance(Math.max(controls.altitudeKm, 0)));
       hud.set('velocity', velocity > 1e5 ? `${(velocity / 299792.458).toFixed(2)} c` : `${velocity.toFixed(velocity < 10 ? 2 : 0)} km/s`);
-      hud.set('heading', `${(((controls.yaw * 180) / Math.PI % 360) + 360) % 360 | 0}\u00b0`);
-      hud.set('fov', `${controls.fov.toFixed(1)}\u00b0`);
+      hud.set('kind', described?.className ?? '');
       // AU is the readable unit across the solar system and nowhere else, so it
       // is bounded at both ends and formatDistance takes over outside them —
       // metres and kilometres on a surface, parsecs and megaparsecs once the
@@ -1492,11 +1529,11 @@ export function createExplorerUI(config) {
       hud.set('sun', sunAu > 0.01 && sunAu < 1000
         ? `${sunAu.toFixed(3)} AU`
         : formatDistance(sunDistanceKm));
-      hud.set('mode', state.viewFromEarth ? 'GROUND' : currentMode().toUpperCase());
       hud.set('fps', fps.toFixed(0));
     }
 
     scaleBar.update(controls.distanceKm);
+    show(scaleBar.root, controls.mode === 'orbit' && !preview.key);
     timeBar.frame();
     modeControl.set(currentMode());
     // The mode can change without the mode control being touched: thrusting
@@ -1532,6 +1569,7 @@ export function createExplorerUI(config) {
     }
 
     if (!inspectorPanel.root.hidden) {
+      reconcile(heroSlot, key, () => [portrait(hooks, key, 256, 'obj-portrait')]);
       inspector.render(described, key);
       inspector.setCapabilities({
         canLand: Boolean(resolved) && hooks.walkable(key),
@@ -1589,6 +1627,7 @@ export function createExplorerUI(config) {
     modeControl.set(currentMode());
   }
 
+  for (const button of modeControl.buttons) button.dataset.key = prettyChord(shortcuts.binding(button.dataset.shortcut)) ?? '';
   buildHelpKeys();
   buildBookmarks();
   syncDisplay();
@@ -1618,6 +1657,8 @@ export function createExplorerUI(config) {
     frame,
     syncCamera,
     notice,
+    pickedInView,
+    preview,
     applyViewPrefs,
     prefs,
     shortcuts,

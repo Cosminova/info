@@ -61,8 +61,8 @@ const HINT = platform.touch
     walking: 'Hold W/S to walk, longer to run \u00b7 Boost: 10\u00d7 \u00b7 rise E, crouch Q \u00b7 drag to look',
   }
   : {
-    flying: 'Move W/A/S/D \u00b7 up Space, down Shift \u00b7 hold to speed up \u00b7 Z boost \u00b7 wheel sets speed \u00b7 drag to look \u00b7 click a star to fly there',
-    roaming: 'Move W/A/S/D \u00b7 up Space, down Shift \u00b7 hold to speed up \u00b7 Z boost \u00b7 wheel sets speed \u00b7 drag to look \u00b7 click a star to fly there',
+    flying: 'W A S D move \u00b7 Space up, Shift down \u00b7 Z boost \u00b7 wheel sets speed \u00b7 drag to look \u00b7 click anything to go there',
+    roaming: 'W A S D move \u00b7 Space up, Shift down \u00b7 Z boost \u00b7 wheel sets speed \u00b7 drag to look \u00b7 click anything to go there',
     ship: 'Throttle W/S \u00b7 turn A/D, arrows \u00b7 roll Q/E \u00b7 drag to steer \u00b7 Shift boost \u00b7 J warp \u00b7 V view \u00b7 X stop',
     walking: 'Walk W/S \u00b7 step A/D \u00b7 hold to speed up \u00b7 Shift or Boost: 10\u00d7 \u00b7 [ ] set pace \u00b7 wheel rises \u00b7 drag to look',
   };

@@ -22,7 +22,7 @@ const KEY = 'skyview.ui.v1';
  * new default never reaches anyone who has used the app before; each entry
  * here resets the named view keys once, for files older than its version.
  */
-const VIEW_VERSION = 2;
+const VIEW_VERSION = 3;
 const VIEW_RESETS = {
   2: ['labelGalaxies', 'labelBlackHoles'],
 };
@@ -53,7 +53,7 @@ export const DEFAULTS = {
   // Which panels start open. Both views share this file, and a panel named here
   // by one is simply unused by the other.
   panels: {
-    navigation: true,
+    navigation: false,
     inspector: true,
     camera: false,
     time: true,
@@ -67,13 +67,9 @@ export const DEFAULTS = {
   seenIntro: false,
   viewVersion: VIEW_VERSION,
   collapsed: {},
-  // Labelled to begin with. Eleven icons down the side of the screen are only
-  // legible to someone who already knows what they open — a compass and a
-  // planet and an eye do not say "navigation", "object" and "display" to
-  // anyone on their first visit, and a tooltip cannot be read before you have
-  // guessed which icon to hover. The rail still collapses to icons for anyone
-  // who has learned them, from the button in the top bar.
-  rail: 'labels',
+  // Icons that open into names under the pointer. On a touch screen, where
+  // there is no pointer to hover, the button in the top bar opens them.
+  rail: 'icons',
   camera: {
     fov: 52,
     flySpeed: 0.55,
@@ -118,6 +114,11 @@ export function createPrefs() {
     const from = Number(saved?.viewVersion) || 1;
     for (let version = from + 1; version <= VIEW_VERSION; version++) {
       for (const key of VIEW_RESETS[version] ?? []) values.view[key] = VIEW_DEFAULTS[key];
+    }
+    // The way to move is on the screen itself now, and the rail opens under the pointer.
+    if (from < 3) {
+      values.panels.navigation = DEFAULTS.panels.navigation;
+      values.rail = DEFAULTS.rail;
     }
     values.viewVersion = VIEW_VERSION;
   } catch {

@@ -86,8 +86,8 @@
    },
    "near": {
     "file": "bodies/earth-clouds-near.jpg",
-    "width": 8192,
-    "height": 4096
+    "width": 4096,
+    "height": 2048
    }
   },
   "ocean": {

@@ -439,8 +439,9 @@ function* build(slot, frame) {
 }
 
 export class GalaxySprites {
-  constructor() {
-    const counts = COUNTS[platform.deviceClass] ?? COUNTS.desktop;
+  constructor({ slots } = {}) {
+    const base = COUNTS[platform.deviceClass] ?? COUNTS.desktop;
+    const counts = { ...base, slots: slots ?? base.slots };
     this.slots = [];
     this.glowObjects = [];
     this.dustObjects = [];

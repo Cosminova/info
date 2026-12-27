@@ -14,6 +14,21 @@
 
 export const VIEW_GROUPS = [
   {
+    title: 'Look',
+    options: [
+      {
+        key: 'brightLight', label: 'Bright lighting', default: false,
+        title: 'Lights the night side of worlds so nothing is lost in the dark. Off is realistic: only what a sun reaches is lit.',
+      },
+      { key: 'clouds', label: 'Clouds', default: true, title: 'Take the clouds off to see the ground under them' },
+      { key: 'richSky', label: 'Vivid cosmic background', default: false, title: 'A brighter Milky Way, as a long exposure shows it' },
+      { key: 'glare', label: 'Star glare', default: true, title: 'The light a bright star spreads across the view' },
+      { key: 'spikes', label: 'Star spikes', default: true, title: 'The fine rays round a bright star' },
+      { key: 'worldGlow', label: 'Glow on distant worlds', default: true, title: 'Planets and moons stay findable from far away' },
+      { key: 'streaks', label: 'Star streaks', default: true, title: 'Stars draw out into lines when you travel faster than light' },
+    ],
+  },
+  {
     title: 'Names',
     options: [
       { key: 'labelPlanets', label: 'Planets and moons', default: true },
@@ -39,6 +54,7 @@ export const VIEW_GROUPS = [
       { key: 'stars', label: 'Background stars', default: true },
       { key: 'galaxies', label: 'Galaxies', default: true },
       { key: 'milkyWay', label: 'Milky Way', default: true },
+      { key: 'nebulae', label: 'Nebulae and clusters', default: true },
       { key: 'blackHoles', label: 'Black holes', default: true },
       {
         key: 'distantMarkers',
@@ -80,6 +96,7 @@ export const VIEW_GROUPS = [
   {
     title: 'Effects',
     options: [
+      { key: 'previews', label: 'Preview before travelling', default: true, title: 'A click shows what something looks like first. Off, a click travels straight to it.' },
       { key: 'bloom', label: 'Bloom', default: true, title: 'Glow around bright objects' },
       { key: 'dither', label: 'Dither', default: true, title: 'Hides banding in dark gradients' },
       { key: 'music', label: 'Music', default: true },

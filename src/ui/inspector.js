@@ -262,8 +262,8 @@ export function describe(resolved, context = {}) {
       : s.massSol >= 150 ? 'Intermediate-mass black hole' : 'Stellar-mass black hole';
     add('Class', holeClass, true);
     add('Mass', s.massSol >= 1e9
-      ? `${num(s.massSol / 1e9, 2)} \u00d7 10\u2079 M\u2609`
-      : s.massSol >= 1e6 ? `${num(s.massSol / 1e6, 2)} \u00d7 10\u2076 M\u2609` : `${num(s.massSol, 1)} M\u2609`);
+      ? `${num(s.massSol / 1e9, 2)} billion Suns`
+      : s.massSol >= 1e6 ? `${num(s.massSol / 1e6, 2)} million Suns` : `${num(s.massSol, 1)} \u00d7 Sun`);
     add('Schwarzschild radius', formatDistance(rs));
     // The photon sphere and the innermost stable circular orbit are the two
     // radii you can actually see the effect of in the render.
@@ -291,7 +291,7 @@ export function describe(resolved, context = {}) {
     const className = resolved.dest?.detail ?? (resolved.kind === 'neutron-star' ? 'Neutron star in a pair' : 'Deep-sky object');
     add('Class', className, true);
     if (s.alt) add('Also known as', s.alt, true);
-    if (s.massSol) add('Mass', `${num(s.massSol, 2)} M\u2609`);
+    if (s.massSol) add('Mass', `${num(s.massSol, 2)} \u00d7 Sun`);
     if (s.distPc) add('Distance from Sun', `${num(s.distPc, 0)} pc \u00b7 ${num(s.distPc * 3.26156, 0)} ly`);
     if (s.radiusPc) add('Radius', `${num(s.radiusPc * 3.26156, s.radiusPc < 1 ? 2 : 0)} ly`);
     if (s.stars) add('Stars drawn', num(s.stars));
@@ -327,11 +327,11 @@ export function describe(resolved, context = {}) {
     add(
       'Radius',
       radiusSol
-        ? `${num(radiusSol, radiusSol < 10 ? 2 : 0)} R\u2609${profile && !profile.measured ? ' (derived)' : ''}`
+        ? `${num(radiusSol, radiusSol < 10 ? 2 : 0)} \u00d7 Sun${profile && !profile.measured ? ' (derived)' : ''}`
         : null,
     );
     add('Effective temperature', system?.teff ?? profile?.teff ? `${num(system?.teff ?? profile.teff)} K` : null);
-    add('Luminosity', profile?.luminositySol ? `${num(profile.luminositySol, profile.luminositySol < 10 ? 2 : 0)} L\u2609` : null);
+    add('Luminosity', profile?.luminositySol ? `${num(profile.luminositySol, profile.luminositySol < 0.1 ? 5 : profile.luminositySol < 10 ? 2 : 0)} \u00d7 Sun` : null);
     const c = system?.companionInfo;
     if (c) {
       const what = describeSun(c);

@@ -12,28 +12,32 @@
 import { el, text, css } from './dom.js';
 import { formatDistance, scaleStep } from '../engine/units.js';
 
-/** Readouts, in the order they are dropped as the window narrows. */
+/** The small readouts under the name of where you are. */
 const FIELDS = [
-  { id: 'target', label: 'Target', drop: 0 },
-  { id: 'distance', label: 'Distance', drop: 0 },
-  { id: 'velocity', label: 'Velocity', drop: 3 },
-  { id: 'heading', label: 'Heading', drop: 3 },
-  { id: 'fov', label: 'FOV', drop: 2 },
-  { id: 'sun', label: 'From Sun', drop: 2 },
-  { id: 'mode', label: 'Mode', drop: 1 },
+  { id: 'distance', label: 'Altitude' },
+  { id: 'velocity', label: 'Speed' },
+  { id: 'sun', label: 'From the Sun', drop: 2 },
   { id: 'fps', label: 'FPS', drop: 1 },
 ];
 
 export function createHud() {
   const cells = new Map();
-  const root = el('div', { class: 'hud takes-pointer' }, FIELDS.map((field) => {
-    const value = el('span', { class: 'v', text: '\u2014' });
-    cells.set(field.id, value);
-    return el('div', {
-      class: 'readout',
-      dataset: field.drop ? { opt: String(field.drop) } : {},
-    }, [el('span', { class: 'k', text: field.label }), value]);
-  }));
+  const name = el('div', { class: 'hud-name', text: '\u2014' });
+  const kind = el('div', { class: 'hud-kind' });
+  cells.set('target', name);
+  cells.set('kind', kind);
+  const root = el('div', { class: 'hud takes-pointer' }, [
+    kind,
+    name,
+    el('div', { class: 'hud-row' }, FIELDS.map((field) => {
+      const value = el('span', { class: 'v', text: '\u2014' });
+      cells.set(field.id, value);
+      return el('div', {
+        class: 'readout',
+        dataset: field.drop ? { opt: String(field.drop) } : {},
+      }, [el('span', { class: 'k', text: field.label }), value]);
+    })),
+  ]);
 
   return {
     root,
@@ -68,6 +72,9 @@ export function formatRate(rate) {
 
 export function createTimeBar({ getRate, setRate, getPlaying, setPlaying, getDate, setDate, onCustom }) {
   const dateLabel = el('span', { class: 'time-date', text: '\u2014' });
+  dateLabel.dataset.tip = 'The time where you are';
+  const local = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' });
+  let shownSecond = null;
   const rateLabel = el('span', { class: 'time-rate', text: 'realtime' });
 
   const play = el('button', {
@@ -113,12 +120,12 @@ export function createTimeBar({ getRate, setRate, getPlaying, setPlaying, getDat
   const now = el('button', {
     type: 'button',
     class: 'btn',
-    text: 'now',
+    text: 'Now',
     onClick: () => { setDate(new Date()); setRateAndPlay(1); },
   });
   now.dataset.tip = 'Jump to the present';
 
-  const custom = el('button', { type: 'button', class: 'btn', text: '\u00d7?', onClick: () => onCustom?.() });
+  const custom = el('button', { type: 'button', class: 'btn', text: 'Set', onClick: () => onCustom?.() });
   custom.dataset.tip = 'Custom multiplier';
 
   play.addEventListener('click', () => {
@@ -143,7 +150,10 @@ export function createTimeBar({ getRate, setRate, getPlaying, setPlaying, getDat
     const date = getDate();
     // Seconds resolution: the clock is a readout, not a stopwatch, and writing
     // milliseconds would repaint it every frame at every rate.
-    text(dateLabel, `${date.toISOString().slice(0, 19).replace('T', '  ')}`);
+    const second = Math.floor(date.getTime() / 1000);
+    if (second === shownSecond) return;
+    shownSecond = second;
+    text(dateLabel, local.format(date));
   }
 
   sync();

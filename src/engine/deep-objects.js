@@ -573,7 +573,7 @@ const NEBULA_FRAGMENT = /* glsl */ `
 `;
 
 /** How much of the night sky shows, 1 in space to 0 under full daylight. Shared by every cloud. */
-const SKY = { value: 1 };
+export const SKY = { value: 1 };
 
 /**
  * Adds and removes an object's group from the scene as it comes into and out
@@ -1193,6 +1193,16 @@ export function createDeepObjects(catalogue = {}) {
       return nebulae.get(key) ?? clusters.get(key) ?? neutronStars.get(key) ?? null;
     },
     starRecord,
+    /** Another of the same, for a picture of it: `null` for a neutron star. */
+    copyOf(key) {
+      if (nebulae.has(key)) return new Nebula(nebulae.get(key).spec, noise, sphere, starPointsMaterial());
+      if (!clusters.has(key)) return null;
+      const material = starPointsMaterial();
+      const cluster = new Cluster(clusters.get(key).spec, material);
+      // Lit as if from where its stars just separate, whatever its size.
+      cluster.brighten = (km) => { material.uniforms.uGain.value = 60 * (km / PC_KM / 30) ** 2; };
+      return cluster;
+    },
     /**
      * Every star of the clusters and nebulae now drawn: `visit` gets the
      * object, the star's index, its camera-relative position in km as drawn,

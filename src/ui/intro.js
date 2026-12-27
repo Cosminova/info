@@ -31,13 +31,13 @@ import { platform } from '../engine/platform.js';
  * already says "pinch to zoom", so the vocabulary is the project's own.
  */
 const STEPS_POINTER = [
-  ['Go somewhere', 'Click a name under Destinations, or search for one. Everything you can see is somewhere you can travel to.'],
+  ['Go somewhere', 'Click anything in the sky to see what it is, then travel there. A second click goes straight away, and search finds the rest.'],
   ['Look around', 'Drag to swing around what you have arrived at. Scroll to close in, all the way down to standing on the surface.'],
-  ['Fly it yourself', 'Press F (or pick Fly) and W A S D moves you through open space, with nothing to orbit and nowhere you cannot go.'],
+  ['Fly it yourself', 'Pick Fly at the bottom of the screen: W A S D moves, Space and Shift go up and down, Z boosts, and the wheel sets how fast.'],
 ];
 
 const STEPS_TOUCH = [
-  ['Go somewhere', 'Tap a name under Destinations, or search for one. Everything you can see is somewhere you can travel to.'],
+  ['Go somewhere', 'Tap anything in the sky to see what it is, then travel there. A second tap goes straight away, and search finds the rest.'],
   ['Look around', 'Drag to swing around what you have arrived at. Pinch to close in, all the way down to standing on the surface.'],
   ['Fly it yourself', 'Switch the camera to Fly and the flight pad moves you through open space, with nothing to orbit and nowhere you cannot go.'],
 ];
