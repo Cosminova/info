@@ -52,6 +52,7 @@ export function createOrbitLines() {
     if (tilt) for (const p of points) p.applyQuaternion(tilt);
     return points;
   };
+  const centreWorld = new Vector3();
   const clear = (list) => {
     for (const item of list) {
       item.line.geometry.dispose();
@@ -91,10 +92,27 @@ export function createOrbitLines() {
     exo = [];
     exoFor = system;
     if (!system) return;
+    // The stars' own paths: round the host, or round the pair they belong to.
+    for (const sun of system.suns.slice(1)) {
+      const points = [];
+      for (let k = 0; k < SEGMENTS; k++) {
+        const t = (k / SEGMENTS) * Math.PI * 2;
+        const y = Math.sin(t) * sun.separationKm;
+        points.push(new Vector3(Math.cos(t) * sun.separationKm, y * Math.sin(sun.incl), y * Math.cos(sun.incl)));
+      }
+      const { A, AB } = system.centres;
+      exo.push({
+        line: loop(points, planetMaterial),
+        body: null,
+        centre: sun.about === 'B' ? system.companion : sun.about === 'AB' ? AB : A,
+        frameKey: system.key,
+      });
+    }
     for (const item of system.planets) {
       exo.push({
         line: loop(ellipse(exoOrbit(item.spec)), planetMaterial),
         body: null,
+        centre: item.centre,
         frameKey: system.key,
       });
       for (const moon of item.moons) {
@@ -128,9 +146,10 @@ export function createOrbitLines() {
         if (nearHome) place(item.line, universe.get(item.parentKey).position, item.frameKey);
       }
       for (const item of exo) {
-        const world = item.body ? item.body.world : exoSystem.position;
+        const world = item.body ? item.body.world
+          : item.centre ? centreWorld.copy(exoSystem.position).add(item.centre.local) : exoSystem.position;
         item.line.visible = Boolean(world);
-        if (world) place(item.line, world, item.frameKey);
+        if (world) place(item.line, world, item.frameKey, item.centre?.local);
       }
     },
   };

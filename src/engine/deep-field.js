@@ -15,6 +15,8 @@ import {
 import { galacticToEquatorial } from '../astro.js';
 import { equatorialToEcliptic, KPC_KM, MPC_KM, PC_KM } from './units.js';
 import { platform } from './platform.js';
+import { hashName } from './classify.js';
+import { catalogueShape, lookOf, makeModel, spreadOf } from './galaxy-model.js';
 
 const MAG_TO_LOG2_FLUX = 1.3287712;
 
@@ -112,26 +114,40 @@ export const GALAXY_VERTEX = /* glsl */ `
   attribute vec2 iSize;
   attribute vec3 iColor;
   attribute vec3 iParams;
+  attribute vec4 iLookA;
+  attribute vec4 iLookB;
+  attribute vec4 iLookC;
+  attribute vec4 iLookD;
 
   uniform float uPxPerRad;
   uniform vec2 uSizeGate;
 
   varying vec2 vUv;
   varying vec3 vColor;
-  varying float vAspect;
+  varying float vSpread;
   varying float vMorph;
   varying float vSeed;
   varying float vLum;
   varying float vFade;
   varying float vPx;
+  varying float vEdge;
+  varying float vHeight;
+  varying vec4 vLookA;
+  varying vec4 vLookB;
+  varying vec4 vLookC;
+  varying vec4 vLookD;
 
   void main() {
     vUv = position.xy;
     vColor = iColor;
-    vAspect = iSize.y / max(iSize.x, 1.0);
+    vSpread = iSize.y;
     vMorph = iParams.x;
     vSeed = iParams.y;
     vLum = iParams.z;
+    vLookA = iLookA;
+    vLookB = iLookB;
+    vLookC = iLookC;
+    vLookD = iLookD;
 
     // How wide this disc lands on screen. The fragment stage needs this to
     // size its detail in pixels rather than in fractions of the quad, and a
@@ -141,13 +157,36 @@ export const GALAXY_VERTEX = /* glsl */ `
     // small.
     vPx = 2.0 * length(iAxisU) * uPxPerRad / max(length(iOffset), 1.0);
     vFade = smoothstep(uSizeGate.x, uSizeGate.y, vPx);
+    vEdge = 0.0;
+    vHeight = 0.0;
     if (vFade <= 0.0) {
       // Off the clip volume entirely, so the quad costs no fragments.
       gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
       return;
     }
 
-    vec3 world = iOffset + iAxisU * position.x + iAxisV * position.y;
+    // The quad lies in the disc's own plane, so on edge it would be a line. A
+    // disc has some thickness: as it turns edge-on, whichever of its axes
+    // points down the line of sight is lifted out of the plane to show it.
+    vec3 axisU = iAxisU;
+    vec3 axisV = iAxisV;
+    if (vMorph > 0.6) {
+      float radius = length(iAxisU);
+      vec3 u = iAxisU / radius;
+      vec3 v = normalize(iAxisV);
+      vec3 n = cross(u, v);
+      vec3 d = normalize(iOffset);
+      float nd = dot(n, d);
+      vEdge = 1.0 - smoothstep(0.06, 0.34, abs(nd));
+      float side = nd < 0.0 ? 1.0 : -1.0;
+      float lift = radius * 0.15 * vEdge;
+      float ud = dot(u, d);
+      float vd = dot(v, d);
+      axisU += n * side * ud * lift;
+      axisV += n * side * vd * lift;
+      vHeight = side * (ud * position.x + vd * position.y);
+    }
+    vec3 world = iOffset + axisU * position.x + axisV * position.y;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(world, 1.0);
     #include <logdepthbuf_vertex>
   }
@@ -156,14 +195,21 @@ export const GALAXY_VERTEX = /* glsl */ `
 export const GALAXY_FRAGMENT = /* glsl */ `
   #include <common>
   #include <logdepthbuf_pars_fragment>
+  uniform float uNearGain;
   varying vec2 vUv;
   varying vec3 vColor;
-  varying float vAspect;
+  varying float vSpread;    // disc scale, or an elliptical's, over the radius
   varying float vMorph;
   varying float vSeed;
   varying float vLum;
   varying float vFade;
   varying float vPx;
+  varying float vEdge;      // 1 seen edge-on
+  varying float vHeight;    // above the disc's plane, seen edge-on
+  varying vec4 vLookA;      // arms, winding, phase, contrast
+  varying vec4 vLookB;      // bulge, its size, bar length, bar angle
+  varying vec4 vLookC;      // ring radius, width, strength; how broken the arms are
+  varying vec4 vLookD;      // young light, knots, dust, special feature
 
   float hash21(vec2 p) {
     return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
@@ -190,81 +236,96 @@ export const GALAXY_FRAGMENT = /* glsl */ `
   }
 
   void main() {
-    vec2 q = vUv;
-    float aspect = max(vAspect, 0.08);
-    vec2 p = q;
-    p.y /= aspect;
+    vec2 p = vUv;
     float r = length(p);
     if (r > 1.0) discard;
+    // The quad reaches 0.82 of the model's radius.
+    float rr = r * 0.82;
     float ang = atan(p.y, p.x);
-    float edgeOn = 1.0 - smoothstep(0.18, 0.55, aspect);
-    float n = fbm(p * 5.5 + vSeed * 8.0);
+    float n = fbm(p * 5.5 + vSeed * 80.0);
 
-    float elliptical = 1.0 - smoothstep(0.4, 1.4, vMorph);
-    float spiral = smoothstep(0.8, 2.2, vMorph) * (1.0 - smoothstep(5.4, 6.2, vMorph));
-    float barred = smoothstep(3.4, 4.2, vMorph) * (1.0 - smoothstep(5.4, 6.1, vMorph));
+    bool elliptical = vMorph < 0.6;
     float irregular = smoothstep(5.4, 6.0, vMorph);
+    float feature = floor(vLookD.w);
+    float featureSize = fract(vLookD.w);
+    vec3 oldCol = vec3(1.00, 0.76, 0.48);
+    vec3 colour;
 
-    float nucleus = exp(-r * r * 280.0);
-    float bulge = exp(-pow(r * 8.5, 0.9));
-    float disc = exp(-r * 2.15) * (0.48 + 0.52 * n);
+    if (elliptical) {
+      // A smooth ball of old stars, more or less spread out, some with the
+      // faint shells or the band of dust left by a galaxy they swallowed.
+      float e = r * 0.22 / max(vSpread, 0.05);
+      float body = exp(-pow(e * 8.5, 0.9)) * 0.19 + exp(-e * 2.6) * 0.045 + exp(-r * r * 280.0) * 0.28;
+      if (feature == 2.0) {
+        float shell = sin(r * (17.0 + 9.0 * vSeed) + vSeed * 6.28) * cos(ang * 1.0 + vSeed * 9.0);
+        body *= 1.0 + 0.55 * smoothstep(0.55, 1.0, shell) * smoothstep(0.2, 0.4, r);
+      }
+      colour = oldCol * body;
+      if (feature == 1.0) {
+        float band = p.x + 0.12 * p.y + 0.05 * sin(p.y * 7.0 + vSeed * 6.0) + (n - 0.5) * 0.1;
+        float dark = exp(-pow(band / 0.06, 2.0)) * (1.0 - smoothstep(featureSize, featureSize * 1.7, abs(p.y)));
+        colour *= 1.0 - dark * vec3(0.72, 0.82, 0.9);
+      }
+    } else {
+      float open = 1.0 - vEdge;
+      float arms = 0.0;
+      float lanes = 0.0;
+      float patches = mix(1.0, 0.25 + 1.6 * noise(p * 15.0 + vSeed * 170.0), vLookC.w);
+      if (vLookA.x > 0.5) {
+        // The same logarithmic arms the model winds its stars along, with the
+        // dust lane that runs along each one's inner edge.
+        float a = vLookA.x * (ang - vLookA.y * log(max(rr, 0.02))) + vLookA.z + (n - 0.5) * 1.6 * vLookC.w;
+        float c = min(vLookA.w, 1.6);
+        float start = smoothstep(0.03, 0.14, r) * smoothstep(vLookB.z * 0.55, vLookB.z * 0.95, rr + 0.001);
+        arms = 1.35 * c * exp(-(1.0 - cos(a)) * 2.4) * patches * start;
+        lanes = c * exp(-(1.0 - cos(a - 0.5)) * 8.0) * exp(-r * 1.1) * start * (1.0 - 0.5 * vLookC.w);
+      }
+      float disc = exp(-rr / (vSpread * 2.2)) * (0.45 + 0.6 * n);
+      disc *= mix(1.0, 0.25 + 1.3 * pow(n, 1.5) * 2.2, irregular);
+      float armLight = arms * exp(-rr / (vSpread * 2.1));
+      float ringed = exp(-pow((rr - vLookC.x) / max(vLookC.y, 0.01), 2.0)) * vLookC.z;
+      // Where the disc itself was swept into the ring, there is little left inside it.
+      disc *= vLookC.z > 10.0 ? 0.18 : 1.0;
+      armLight += min(ringed * 0.3, 1.5) * (0.55 + 0.8 * n) * open;
+      disc *= mix(1.0, 0.38 + 0.8 * arms, step(0.5, vLookA.x) * open * min(vLookA.w, 1.0));
+      armLight *= mix(0.3, 1.0, open);
 
-    // Logarithmic arms, as real ones are, with the dust lane that runs along
-    // each arm's inner edge, where gas is shocked and piles up before it forms
-    // the stars that light the arm a little further out.
-    float arms = 0.0;
-    float lanes = 0.0;
-    // Per galaxy: two to four arms (barred ones keep two), wound tight or
-    // loose, grand design or flocculent, and now and then a ring.
-    float s1 = fract(vSeed * 7.31 + 0.13);
-    float s2 = fract(vSeed * 13.7 + 0.41);
-    float s3 = fract(vSeed * 29.3 + 0.77);
-    float armCount = barred > 0.5 ? 2.0 : 2.0 + floor(s1 * 2.999);
-    float pitch = mix(2.6, 4.6, smoothstep(2.0, 3.5, vMorph)) * mix(0.7, 1.35, s2);
-    float lr = log(max(r, 0.02));
-    float flocculent = smoothstep(0.55, 1.0, s3);
-    {
-      // sin² of half the arm count times the angle has that many ridges round.
-      float a = (ang + lr * pitch + vSeed * 6.2831853) * armCount * 0.5;
-      float ridge = exp(-pow(sin(a), 2.0) * mix(14.0, 9.0, smoothstep(2.0, 3.5, vMorph)));
-      ridge *= mix(1.0, 0.4 + 1.2 * noise(p * 18.0 + vSeed * 17.0), flocculent);
-      arms = 2.0 * ridge * exp(-r * 1.55) * smoothstep(0.04, 0.16, r);
-      lanes = 2.0 * exp(-pow(sin(a - 0.3), 2.0) * 38.0) * exp(-r * 1.2) * smoothstep(0.06, 0.2, r) * (1.0 - flocculent * 0.6);
+      vec2 b = mat2(cos(vLookB.w), -sin(vLookB.w), sin(vLookB.w), cos(vLookB.w)) * p * 0.82;
+      float bar = vLookB.z > 0.01
+        ? exp(-length(vec2(b.x / vLookB.z, b.y / (vLookB.z * 0.3))) * 2.6) * mix(1.0, 0.4, vEdge) : 0.0;
+      float bulgeSize = max(vLookB.y, 0.012);
+      float bulge = vLookB.x * exp(-pow(rr / (bulgeSize * 2.4), 0.9)) + exp(-r * r * 280.0) * 0.6;
+
+      float young = clamp(0.62 + vLookD.x, 0.0, 1.0);
+      vec3 armCol = mix(vec3(0.86, 0.74, 0.58), vec3(0.36, 0.62, 1.0), young);
+      vec3 discCol = mix(vec3(0.66, 0.55, 0.42), vec3(0.42, 0.55, 0.78), young * 0.9);
+      vec3 hii = vec3(0.95, 0.26, 0.38);
+
+      colour = oldCol * bulge * 0.26;
+      colour += discCol * disc * 0.2;
+      colour += armCol * armLight * 0.11;
+      colour += oldCol * bar * 0.12;
+      // Star-forming knots strung along the arms, pink with hydrogen.
+      float knots = pow(noise(p * 34.0 + vSeed * 130.0), 7.0) * (armLight * 1.4 + irregular * disc * 1.5) * open;
+      colour += mix(hii, vec3(0.6, 0.75, 1.0), step(0.72, n)) * knots * 0.2 * vLookD.y;
+
+      float dust = lanes * 0.62 * open;
+      // On edge the dust of the whole disc lines up into a dark band.
+      dust += vEdge * exp(-pow((vHeight + (n - 0.5) * 0.12) * 6.5, 2.0)) * exp(-r * 0.9) * 0.62;
+      if (feature == 4.0) dust += exp(-pow((rr - featureSize) / 0.05, 2.0)) * 0.8 * (0.6 + 0.8 * n);
+      dust += irregular * pow(1.0 - n, 3.0) * 0.6;
+      // Dust reddens what it does not hide.
+      colour *= vec3(1.0) - min(dust * vLookD.z, 1.0) * vec3(0.55, 0.68, 0.78);
+      if (feature == 3.0) {
+        float plume = vEdge * exp(-abs(length(p) * 3.0 - abs(vHeight) * 3.0)) * smoothstep(0.1, 0.4, abs(vHeight));
+        colour += hii * plume * n * 0.07 * featureSize;
+      }
     }
-    float ringR = 0.35 + s2 * 0.35;
-    arms += (s1 > 0.84 ? 1.0 : 0.0) * exp(-pow((r - ringR) / 0.05, 2.0)) * 0.9;
-    arms *= spiral * (1.0 - edgeOn * 0.85);
-    lanes *= spiral * (1.0 - edgeOn);
-    disc *= mix(1.0, 0.38 + 0.9 * arms, spiral * (1.0 - edgeOn));
+    // Wide enough to show its shape, it is about to be handed over to its cloud
+    // of light, and is brought up to match; as a smudge on the sky it stays faint.
+    colour *= vColor * vLum * mix(1.0, uNearGain, smoothstep(12.0, 90.0, vPx));
 
-    float bar = exp(-p.y * p.y * 55.0) * exp(-p.x * p.x * 3.2)
-      * (1.0 - smoothstep(0.32, 0.55, r)) * barred * (1.0 - edgeOn);
-
-    float dustLane = exp(-pow(q.y * mix(8.0, 42.0, edgeOn), 2.0)) * exp(-r * 1.4);
-    float dust = dustLane * mix(0.18, 0.72, edgeOn) * (1.0 - elliptical) + lanes * 0.75;
-    float clumps = pow(n, 3.0) * disc * mix(0.15, 1.4, irregular);
-    // Star-forming knots strung along the arms, pink with hydrogen.
-    float knots = pow(noise(p * 34.0 + vSeed * 13.0), 7.0) * (arms * 1.6 + irregular * disc);
-
-    vec3 tint = vec3(1.0 + (s3 - 0.5) * 0.2, 1.0, 1.0 + (s1 - 0.5) * 0.26);
-    vec3 bulgeCol = vec3(1.00, 0.76, 0.48) * tint;
-    vec3 discCol = mix(vec3(0.55, 0.52, 0.45), vec3(0.38, 0.55, 0.82), spiral) * tint;
-    vec3 armCol = vec3(0.40, 0.68, 0.95);
-    vec3 hii = vec3(0.85, 0.28, 0.36);
-
-    vec3 colour = vec3(0.0);
-    colour += bulgeCol * nucleus * 0.28;
-    colour += bulgeCol * bulge * mix(0.18, 0.07, spiral);
-    colour += discCol * disc * mix(0.16, 0.07, elliptical);
-    colour += armCol * arms * 0.1;
-    colour += bulgeCol * bar * 0.1;
-    colour += hii * clumps * 0.05;
-    colour += hii * knots * 0.5;
-    // Dust reddens what it does not hide.
-    colour *= vec3(1.0) - min(dust, 1.0) * vec3(0.48, 0.58, 0.66);
-    colour *= vColor * vLum;
-
-    float edge = 1.0 - smoothstep(0.86, 1.0, r);
+    float edge = 1.0 - smoothstep(0.8, 1.0, r);
     colour *= edge * vFade;
     if (dot(colour, vec3(0.3, 0.5, 0.2)) < 0.0004) discard;
     gl_FragColor = vec4(colour, 1.0);
@@ -402,7 +463,10 @@ const _east = new Vector3();
 const _major = new Vector3();
 const _minor = new Vector3();
 
-function galaxyDiscAxes(los, paDeg, aMaj, aMin, flip) {
+/** Depth of a spiral's disc against its width, seen exactly edge-on. */
+const DISC_THICKNESS = 0.16;
+
+function galaxyDiscAxes(los, paDeg, aMaj, aMin, flip, flat = false, tiltDeg = undefined) {
   _los.copy(los).normalize();
   _north.set(0, 1, 0);
   equatorialToEcliptic(_north);
@@ -414,7 +478,14 @@ function galaxyDiscAxes(los, paDeg, aMaj, aMin, flip) {
   const c = Math.cos(pa);
   const s = Math.sin(pa);
   _major.copy(_north).multiplyScalar(c).addScaledVector(_east, s).normalize();
-  const cosI = Math.max(0.08, Math.min((aMin ?? aMaj * 0.35) / Math.max(aMaj, 1e-6), 0.97));
+  // An elliptical has no disc to tip: its short axis is just its short axis.
+  // A disc is a little thick, so one that looks a quarter as deep as it is wide
+  // is nearer to edge-on than a flat one would be. Where a big bulge spoils
+  // even that, the measured tilt is given.
+  const q = Math.min((aMin ?? aMaj * 0.35) / Math.max(aMaj, 1e-6), 0.97);
+  const cosI = flat ? 1
+    : tiltDeg !== undefined ? Math.cos((tiltDeg * Math.PI) / 180)
+      : Math.sqrt(Math.max((q * q - DISC_THICKNESS ** 2) / (1 - DISC_THICKNESS ** 2), 0.0009));
   const sinI = Math.sqrt(Math.max(0, 1 - cosI * cosI)) * (flip ? -1 : 1);
   _minor
     .copy(_north)
@@ -519,6 +590,7 @@ export class DeepField {
     const params = new Float32Array(count * 3);
     const axisU = new Float32Array(count * 3);
     const axisV = new Float32Array(count * 3);
+    const looks = Array.from({ length: 4 }, () => new Float32Array(count * 4));
     this.galaxyWorld = new Float64Array(count * 3);
     this.galaxySizeKm = new Float32Array(count);
     this.galaxyAxisU = axisU;
@@ -536,30 +608,42 @@ export class DeepField {
       this.galaxyWorld[i * 3 + 1] = tmp.y;
       this.galaxyWorld[i * 3 + 2] = tmp.z;
       const majRad = ((g.aMaj ?? 0.1) * Math.PI) / 180;
-      const minRad = ((g.aMin ?? g.aMaj * 0.4) * Math.PI) / 180;
       const majKm = Math.tan(majRad / 2) * distKm * 2;
-      const minKm = Math.tan(minRad / 2) * distKm * 2;
       this.galaxySizeKm[i] = Math.max(majKm, 1e10);
-      sizes[i * 2] = Math.max(majKm * 0.82, 1);
-      sizes[i * 2 + 1] = Math.max(minKm * 0.82, 1);
+      // Half the galaxy's width, less the faint rim: the same 0.82 of its
+      // radius its cloud of light fills, so that one takes over from the other.
+      sizes[i * 2] = Math.max(majKm * 0.5 * 0.82, 1);
       tmp.set(this.galaxyWorld[i * 3], this.galaxyWorld[i * 3 + 1], this.galaxyWorld[i * 3 + 2]);
-      const { major, minor } = galaxyDiscAxes(tmp, g.pa ?? 0, g.aMaj ?? 0.1, g.aMin, hashId(g.id) > 0.5);
+      const shape = catalogueShape(g, morphCode(g.morph));
+      const elliptical = shape.morph < 0.6;
+      const model = makeModel({
+        ...shape,
+        id: g.id,
+        kind: 'catalog',
+        seed: hashName(g.id),
+        radiusKm: Math.max(this.galaxySizeKm[i] * 0.5, 300 * PC_KM),
+      });
+      const look = lookOf(model);
+      for (let k = 0; k < 16; k++) looks[k >> 2][i * 4 + (k & 3)] = look[k];
+      const { major, minor } = galaxyDiscAxes(tmp, g.pa ?? 0, g.aMaj ?? 0.1, g.aMin, hashId(g.id) > 0.5, elliptical, shape.tilt);
+      // A disc is as wide one way as the other in its own plane, and only looks
+      // narrow because that plane is tipped.
+      const across = sizes[i * 2] * (elliptical ? model.flattening : 1);
       axisU[i * 3] = major.x * sizes[i * 2];
       axisU[i * 3 + 1] = major.y * sizes[i * 2];
       axisU[i * 3 + 2] = major.z * sizes[i * 2];
-      axisV[i * 3] = minor.x * sizes[i * 2 + 1];
-      axisV[i * 3 + 1] = minor.y * sizes[i * 2 + 1];
-      axisV[i * 3 + 2] = minor.z * sizes[i * 2 + 1];
+      axisV[i * 3] = minor.x * across;
+      axisV[i * 3 + 1] = minor.y * across;
+      axisV[i * 3 + 2] = minor.z * across;
+      sizes[i * 2 + 1] = spreadOf(model);
       const c = morphColour(g.morph);
-      colors[i * 3] = c[0];
-      colors[i * 3 + 1] = c[1];
-      colors[i * 3 + 2] = c[2];
+      for (let k = 0; k < 3; k++) colors[i * 3 + k] = c[k] * (model.tint?.[k] ?? 1);
       // Surface brightness, not total magnitude: a bright nearby galaxy is
       // large and faint, not a white floodlight. Mag only trims the distant
       // ones so the sky is not tiled with equally bright smudges.
       const mag = g.mag ?? 12;
       const lum = 0.22 * Math.min(1.0, Math.pow(10, -0.12 * Math.max(mag - 3.5, 0)));
-      params[i * 3] = morphCode(g.morph);
+      params[i * 3] = shape.morph;
       params[i * 3 + 1] = hashId(g.id);
       params[i * 3 + 2] = Math.max(0.12, Math.min(0.32, lum));
     }
@@ -578,6 +662,7 @@ export class DeepField {
     geometry.setAttribute('iColor', new InstancedBufferAttribute(colors, 3));
     this.galaxyParamsAttr = new InstancedBufferAttribute(params, 3);
     geometry.setAttribute('iParams', this.galaxyParamsAttr);
+    looks.forEach((array, k) => geometry.setAttribute(`iLook${'ABCD'[k]}`, new InstancedBufferAttribute(array, 4)));
     this.galaxyBaseLum = new Float32Array(count);
     for (let i = 0; i < count; i++) this.galaxyBaseLum[i] = params[i * 3 + 2];
     geometry.instanceCount = count;
@@ -585,6 +670,7 @@ export class DeepField {
     const material = new ShaderMaterial({
       uniforms: {
         uPxPerRad: { value: 600 },
+        uNearGain: { value: 1 },
         // Nothing below the first figure is drawn; between the two it fades in.
         // Both are apparent widths in CSS pixels.
         uSizeGate: { value: new Vector2(GALAXY_MIN_PX, GALAXY_FULL_PX) },
@@ -816,6 +902,8 @@ export class DeepField {
     this.galaxyOffsetAttr.needsUpdate = true;
 
     const kpc = sunDistanceKm / KPC_KM;
+    // From home the other galaxies are the faint smudges they are in the sky.
+    this.galaxyMaterial.uniforms.uNearGain.value = 1 + 6.5 * clamp((kpc - 60) / 200, 0, 1);
     // Tens of thousands of particles summed into a pixel or two are a blazing
     // dot, not a galaxy; once it is that small the far field draws it as one.
     const mwPx = viewPxPerRad > 0 ? (2 * 0.82 * 15 * KPC_KM * viewPxPerRad) / Math.max(sunDistanceKm, 1) : 1e9;

@@ -108,7 +108,10 @@ const DUST_VERTEX = GLOW_VERTEX
   .replace('attribute vec3 aColor;', 'attribute float aTau;')
   .replace('varying vec3 vColor;', 'varying float vTau;')
   .replace('vColor = aColor * uOpacity * gain * near * big;', 'vTau = aTau * uOpacity * gain * near * big;')
-  .replace('if (dot(vColor, vec3(1.0)) < 1e-6)', 'if (vTau < 1e-4)');
+  .replace('if (dot(vColor, vec3(1.0)) < 1e-6)', `// Dust on the far side has most of the galaxy's light in front of it and hides little.
+    float behind = dot(pos - uCenter, normalize(uCenter)) / (uKnotPc * ${(PC_KM / 0.0076).toExponential(6)});
+    vTau *= 1.0 - 0.85 * smoothstep(0.0, 0.3, behind);
+    if (vTau < 1e-4)`);
 
 const DUST_FRAGMENT = /* glsl */ `
   #include <common>
@@ -301,6 +304,40 @@ function* build(slot, frame) {
     flux += weight * size * size;
     placed++;
   }
+  // Light that is not in the density model: a jet of plasma from an active
+  // nucleus, or hydrogen blown out of both faces of a starburst.
+  const spare = (m.jet ? 90 : 0) + (m.outflow ? 420 : 0);
+  if (spare) placed = Math.min(placed, glow.count - spare - 1);
+  const extra = (x, y, z, size, share, colour) => {
+    const weight = (share * flux) / (size * size);
+    gp.set([x, y, z], placed * 3);
+    gs[placed] = size;
+    gc.set(colour.map((c) => c * weight), placed * 3);
+    placed++;
+  };
+  if (m.jet) {
+    const lean = random() * Math.PI * 2;
+    for (let k = 0; k < 90; k++) {
+      const t = k / 90;
+      const along = R * m.jet * (0.05 + t);
+      const wide = R * 0.0016 * (1 + t * 3);
+      const knotty = 0.4 + 1.2 * (0.5 + 0.5 * Math.sin(t * 34 + lean)) ** 3;
+      extra(along * 0.83 + gaussian(random) * wide, along * 0.2 + gaussian(random) * wide, along * 0.52 + gaussian(random) * wide,
+        R * (0.0035 + t * 0.004), 0.0006 * knotty * (1 - t * 0.7), [0.62, 0.8, 1.0]);
+    }
+  }
+  if (m.outflow) {
+    for (let k = 0; k < 420; k++) {
+      const side = k & 1 ? 1 : -1;
+      const h = R * (0.05 + 0.42 * random() ** 1.6);
+      const spread = R * 0.05 + h * 0.42;
+      const angle = random() * Math.PI * 2;
+      // Brighter down the walls of the cone than through its middle.
+      const rim = Math.sqrt(0.25 + 0.75 * random()) * spread;
+      extra(rim * Math.cos(angle), rim * Math.sin(angle), side * h, R * (0.012 + random() * 0.03),
+        0.00042 * m.outflow * Math.exp(-h / (R * 0.2)), random() < 0.8 ? HII : [1, 0.62, 0.5]);
+    }
+  }
   if (m.agn && placed < glow.count) {
     const size = R * 0.006;
     const weight = (m.agn * 0.02 * flux) / (size * size);
@@ -328,18 +365,34 @@ function* build(slot, frame) {
   const ds = dust.arrays.aSize;
   const dt = dust.arrays.aTau;
   let dusty = 0;
-  const wantDust = elliptical ? 0 : m.family === 'irregular' ? Math.floor(dust.count * 0.35) : dust.count;
+  const amount = Math.min(m.dust ?? 1, 2.2);
+  const wantDust = elliptical ? (m.dustDisc ? Math.floor(dust.count * 0.6) : 0)
+    : Math.floor(dust.count * (m.family === 'irregular' ? 0.35 : 1) * Math.min(amount, 1));
+  const thick = Math.max(amount, 1);
   for (let tries = 0; dusty < wantDust && tries < dust.count * 400; tries++) {
     if ((tries & 1023) === 0) yield;
     const r = R * Math.sqrt(random()) * 1.05;
     const th = random() * Math.PI * 2;
+    if (elliptical) {
+      // The remains of a swallowed spiral, wrapped round the waist and warped.
+      // Spread evenly along its length, not over its area, so that the band seen
+      // from the side is as deep across the middle as at the ends.
+      const across = R * m.dustDisc * random() ** 0.8;
+      const bend = Math.sin(th * 2 + m.phase) * across * 0.1;
+      dp.set([bend + gaussian(random) * R * 0.02 + across * 0.12 * Math.sin(th), across * Math.cos(th), across * Math.sin(th)], dusty * 3);
+      ds[dusty] = R * (0.016 + random() * 0.034);
+      dt[dusty] = (0.03 + random() * 0.09) * (random() < 0.25 ? 2 : 1);
+      dusty++;
+      continue;
+    }
     const x = r * Math.cos(th);
     const y = r * Math.sin(th);
     // A third of it a smooth thin disc, which is what makes the dark band
     // through an edge-on spiral; the rest in the lanes.
     const diffuse = dusty % 3 === 0;
     let p;
-    if (diffuse) p = Math.exp(-r / (R * 0.38)) * (1 - Math.exp(-r / (m.bulgeScale * 2)));
+    if (m.dustRim && !diffuse) p = Math.exp(-(((r / R - m.dustRim) / 0.045) ** 2));
+    else if (diffuse) p = Math.exp(-r / (R * 0.38)) * (1 - Math.exp(-r / (m.bulgeScale * 2)));
     else if (m.family === 'lenticular') p = Math.exp(-((((r / R) - 0.5) / 0.09) ** 2));
     else if (m.family === 'irregular') p = 0.3 * discSurface(m, x, y) / Math.max(discSurface(m, 0, 0), 1e-12);
     else p = dustLane(m, x, y) * (1 - Math.exp(-r / (m.bulgeScale * 1.4)));
@@ -349,7 +402,7 @@ function* build(slot, frame) {
     dp[dusty * 3 + 1] = y;
     dp[dusty * 3 + 2] = warpAt(m, x, y) + gaussian(random) * m.discHeight * (diffuse ? 0.25 : 0.35);
     ds[dusty] = diffuse ? R * (0.04 + random() * 0.04) : R * (0.018 + random() * 0.03);
-    dt[dusty] = diffuse ? 0.025 + random() * 0.04 : 0.07 + random() * 0.14;
+    dt[dusty] = (diffuse ? 0.025 + random() * 0.04 : 0.07 + random() * 0.14) * thick;
     dusty++;
   }
   dust.points.geometry.setDrawRange(0, dusty);

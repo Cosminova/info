@@ -20,6 +20,7 @@ import { GalaxySprites, HANDOVER_PX } from './galaxy-sprites.js';
 import { GalaxyField } from './galaxy-field.js';
 import {
   SUN_GC_PC, cosmicWeb, discSurface, expectedInBox, gaussian, hashCell, makeModel, mix32, mulberry, poisson, spheroid,
+  catalogueShape, lookOf, spreadOf,
 } from './galaxy-model.js';
 import { equatorialToEcliptic, KPC_KM, MPC_KM, PC_KM } from './units.js';
 
@@ -183,17 +184,15 @@ export class Cosmos {
     const center = new Vector3(df.galaxyWorld[i3], df.galaxyWorld[i3 + 1], df.galaxyWorld[i3 + 2]);
     const uRaw = new Vector3(df.galaxyAxisU[i3], df.galaxyAxisU[i3 + 1], df.galaxyAxisU[i3 + 2]);
     const vRaw = new Vector3(df.galaxyAxisV[i3], df.galaxyAxisV[i3 + 1], df.galaxyAxisV[i3 + 2]);
-    // The billboard is the disc as projected on our sky: its short axis is the
-    // long one foreshortened by the inclination. Undo that, so the disc in
-    // three dimensions is tipped away along the line of sight by exactly the
-    // angle that makes it look, from Earth, like the photograph.
-    const ratio = Math.min(1, Math.max(0.05, vRaw.length() / Math.max(uRaw.length(), 1)));
+    const shape = catalogueShape(g, morphCode(g.morph));
+    // The billboard already lies in the disc's own plane, tipped by the angle
+    // that makes it look, from Earth, like the photograph. An elliptical's
+    // short axis is its pole, and the third runs along the line of sight.
     const u = uRaw.normalize();
-    const vHat = vRaw.normalize();
-    const depth = center.clone().normalize();
-    depth.addScaledVector(u, -depth.dot(u)).addScaledVector(vHat, -depth.dot(vHat)).normalize();
-    const w = vHat.clone().multiplyScalar(ratio).addScaledVector(depth, Math.sqrt(1 - ratio * ratio)).normalize();
-    const n = new Vector3().crossVectors(u, w).normalize();
+    const v = vRaw.normalize();
+    const elliptical = shape.morph < 0.6;
+    const n = elliptical ? v : new Vector3().crossVectors(u, v).normalize();
+    const w = elliptical ? new Vector3().crossVectors(v, u).normalize() : v;
     frame = {
       id: g.id,
       key: `gal:${g.id}`,
@@ -205,7 +204,7 @@ export class Cosmos {
       w,
       n,
       radiusKm: Math.max(df.galaxySizeKm[index] * 0.5, 300 * PC_KM),
-      morph: morphCode(g.morph),
+      ...shape,
       seed: hashName(g.id),
     };
     this.catalogFrames.set(index, frame);
@@ -229,7 +228,7 @@ export class Cosmos {
         y: df.galaxyWorld[i3 + 1] / MPC_KM,
         z: df.galaxyWorld[i3 + 2] / MPC_KM,
         absMag: (g.mag ?? 12) - 5 * Math.log10(dPc) + 5,
-        radiusMpc: (df.galaxySizeKm[i] * 0.82) / MPC_KM,
+        radiusMpc: (df.galaxySizeKm[i] * 0.41) / MPC_KM,
         colour: morphColour(g.morph),
       });
     }
@@ -339,12 +338,21 @@ export class Cosmos {
       for (let i = bi; i < bi + BLOCK; i++) {
         for (let j = bj; j < bj + BLOCK; j++) {
           for (let k = bk; k < bk + BLOCK; k++) {
-            wanted.push({ level, i, j, k, key: `${galaxy.id}|${level.L}|${i}|${j}|${k}` });
+            const far = Math.max(
+              Math.abs((i + 0.5) - local.x / s),
+              Math.abs((j + 0.5) - local.y / s),
+              Math.abs((k + 0.5) - local.z / s),
+            );
+            wanted.push({ level, i, j, k, far, key: `${galaxy.id}|${level.L}|${i}|${j}|${k}` });
           }
         }
       }
     }
-    return wanted;
+    // Nearest first, in units of each level's own cell. They are made in this
+    // order and drawn in it, so where a crowded place has more stars than there
+    // is room for, it is the far corners that go without and never the star
+    // the camera is beside.
+    return wanted.sort((a, b) => a.far - b.far);
   }
 
   _toLocal(galaxy, world, out) {
@@ -461,8 +469,9 @@ export class Cosmos {
   _repackStars() {
     let n = 0;
     const cap = this.capacity;
-    const g = this.active;
-    for (const cell of this.starCells.values()) {
+    for (const { key } of this._wantedStars ?? []) {
+      const cell = this.starCells.get(key);
+      if (!cell) continue;
       for (let q = 0; q < cell.count && n < cap; q++) {
         const lx = cell.local[q * 3] * PC_KM;
         const ly = cell.local[q * 3 + 1] * PC_KM;
@@ -478,7 +487,6 @@ export class Cosmos {
         n++;
       }
     }
-    void g;
     this.count = n;
     this.starGeometry.setDrawRange(0, n);
     this.magAttr.needsUpdate = true;
@@ -511,6 +519,8 @@ export class Cosmos {
     geometry.setAttribute('iSize', this.gSize);
     geometry.setAttribute('iColor', this.gColor);
     geometry.setAttribute('iParams', this.gParams);
+    this.gLooks = [attr(4), attr(4), attr(4), attr(4)];
+    this.gLooks.forEach((a, k) => geometry.setAttribute(`iLook${'ABCD'[k]}`, a));
     geometry.instanceCount = 0;
     this.galaxyGeometry = geometry;
     this.galaxyList = [];
@@ -678,14 +688,18 @@ export class Cosmos {
       const g = list[q];
       const r = g.radiusKm;
       this.gSize.array[q * 2] = r * 0.82;
-      this.gSize.array[q * 2 + 1] = r * 0.82;
-      this.gColor.array.set(g.colour, q * 3);
+      const model = g.model ?? (g.model = makeModel(g));
+      this.gSize.array[q * 2 + 1] = spreadOf(model);
+      for (let k = 0; k < 3; k++) this.gColor.array[q * 3 + k] = g.colour[k] * (model.tint?.[k] ?? 1);
+      const look = g.look ?? (g.look = lookOf(model));
+      for (let k = 0; k < 16; k++) this.gLooks[k >> 2].array[q * 4 + (k & 3)] = look[k];
       this.gParams.array[q * 3] = g.morph;
       this.gParams.array[q * 3 + 1] = (g.seed % 100000) / 100000;
       this.gParams.array[q * 3 + 2] = Math.max(0.12, Math.min(0.3, 0.16 + 0.05 * Math.log10(g.luminosity + 0.01)));
     }
     this.galaxyGeometry.instanceCount = list.length;
     this.gSize.needsUpdate = true;
+    for (const a of this.gLooks) a.needsUpdate = true;
     this.gColor.needsUpdate = true;
     this.gParams.needsUpdate = true;
     this.stats.galaxies = list.length;
@@ -755,6 +769,7 @@ export class Cosmos {
     if (galaxy !== this.active) {
       this.active = galaxy;
       this.starCells.clear();
+      this._wantedStars = [];
       this._starPlan = '';
       this._dirty = true;
     }
@@ -833,7 +848,7 @@ export class Cosmos {
       this.gAxisU.array[q * 3] = ux * r;
       this.gAxisU.array[q * 3 + 1] = uy * r;
       this.gAxisU.array[q * 3 + 2] = uz * r;
-      const flat = g.morph < 0.6 ? 0.6 + (g.seed % 30) / 100 : 1;
+      const flat = g.morph < 0.6 ? g.model?.flattening ?? 0.8 : 1;
       this.gAxisV.array[q * 3] = vx * r * flat;
       this.gAxisV.array[q * 3 + 1] = vy * r * flat;
       this.gAxisV.array[q * 3 + 2] = vz * r * flat;
@@ -998,7 +1013,7 @@ export class Cosmos {
    * cubic kiloparsec of disc, which is the right order for X-ray binaries and
    * what makes one a thing you can find by flying around.
    */
-  nearbyHoles(cam, maxPc = 400) {
+  nearbyHoles(cam, maxPc = 700, limit = 24) {
     const g = this.active;
     if (!g?.model) return [];
     const s = 700;
@@ -1012,10 +1027,10 @@ export class Cosmos {
         for (let k = ck - 1; k <= ck + 1; k++) {
           const seed = hashCell(g.seed ^ 0xb1ac, 30, i, j, k);
           const random = mulberry(seed);
-          const expected = (expectedInBox(g.model, i * s, j * s, k * s, s) / (s ** 3 * 0.1)) * 1.4;
+          const expected = (expectedInBox(g.model, i * s, j * s, k * s, s) / (s ** 3 * 0.1)) * 2.4;
           // A real disc holds about a hundred million of them; this draws the
-          // ones bright or close enough to be worth a visit, up to four a cell.
-          for (let m = 0; m < 4; m++) {
+          // ones bright or close enough to be worth a visit, up to six a cell.
+          for (let m = 0; m < 6; m++) {
             if (random() > Math.min(expected / (1 + m), 0.95)) break;
             const x = (i + random()) * s;
             const y = (j + random()) * s;
@@ -1049,7 +1064,10 @@ export class Cosmos {
         }
       }
     }
-    return holes;
+    // The nearest of them, so the crowded middle of a galaxy costs no more.
+    return holes
+      .sort((p, q) => p.world.distanceToSquared(cam) - q.world.distanceToSquared(cam))
+      .slice(0, limit);
   }
 }
 

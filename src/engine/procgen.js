@@ -313,6 +313,138 @@ export function inventPlanetsFor(random, host, star) {
   return planets;
 }
 
+// ---------------------------------------------------------- multiple stars
+
+/** A main-sequence star of a given mass. */
+function dwarfOfMass(massSol) {
+  const t = MAIN_SEQUENCE;
+  let i = 1;
+  while (i < t.length - 1 && t[i][3] > massSol) i++;
+  const a = t[i - 1];
+  const b = t[i];
+  const f = Math.min(1, Math.max(0, (a[3] - massSol) / (a[3] - b[3])));
+  const teff = a[2] + (b[2] - a[2]) * f;
+  const radiusSol = a[4] + (b[4] - a[4]) * f;
+  return { cls: 'dwarf', teff, massSol: Math.max(massSol, 0.08), radiusSol, lumSol: radiusSol ** 2 * (teff / SUN_TEFF) ** 4 };
+}
+
+/** A partner for a star: usually a lighter dwarf, now and then a burnt-out core. */
+function partnerOf(random, massSol) {
+  if (random() < 0.1) {
+    const teff = 7000 + random() * 18000;
+    return { cls: 'white-dwarf', teff, massSol: 0.55 + random() * 0.3, radiusSol: 0.012, lumSol: 0.012 ** 2 * (teff / SUN_TEFF) ** 4 };
+  }
+  return dwarfOfMass(Math.max(0.1, Math.min(massSol, 6) * (0.3 + random() * 0.68)));
+}
+
+// How close a planet's orbit can come to the pair it circles, and how far from
+// its own star it can stray with another one beyond, as fractions of the
+// distance between the stars. Holman and Wiegert's limits, rounded.
+const INSIDE = 0.24;
+const OUTSIDE = 3.3;
+
+const orbitsAt = (planet, aAu, centre) => ({
+  ...planet,
+  aAu,
+  periodDays: 365.25 * Math.sqrt(aAu ** 3 / Math.max(centre.massSol, 0.08)),
+  equilibriumK: 279 * centre.lumSol ** 0.25 / Math.sqrt(aAu) * 0.92,
+  // Another star stirs up anything eccentric until it is lost.
+  eccentricity: Math.min(planet.eccentricity, 0.12),
+});
+
+/** Planets that survive between an inner and an outer edge, moved out as a set if they must be. */
+function settle(planets, centre, orbits, innerAu, outerAu) {
+  if (!planets.length) return [];
+  const shift = Math.max(1, innerAu / planets[0].aAu);
+  return planets
+    .map((p) => ({ ...orbitsAt(p, p.aAu * shift, centre), orbits }))
+    .filter((p) => p.aAu < outerAu);
+}
+
+/**
+ * The other stars of a system, and the planets each arrangement leaves room
+ * for: worlds round one star of a wide double, worlds round both stars of a
+ * tight one, and worlds far out that circle everything. Pairs are nested the
+ * way real ones are, a close pair with the third star well outside it, since
+ * three stars at like distances throw one another out.
+ */
+function multiplicity(seed, host, star, planets) {
+  const random = seededRandom((seed ^ 0x2b1a7c3d) >>> 0);
+  const chance = star.teff > 7500 ? 0.62 : star.teff > 5200 ? 0.5 : star.teff > 3900 ? 0.42 : 0.32;
+  if (random() > chance) return null;
+  const triple = random() < 0.32;
+  const touching = (a, b) => (a.radiusSol + b.radiusSol) * 0.00465047 * 3.5;
+  const tight = (a, b) => Math.max(0.05 + random() ** 2 * 0.7, touching(a, b));
+  const sum = (...stars) => ({
+    massSol: stars.reduce((t, s) => t + s.massSol, 0),
+    lumSol: stars.reduce((t, s) => t + s.lumSol, 0),
+  });
+  const own = (name, centre, sunlike, count) => inventPlanetsFor(random, name, { ...sunlike, ...centre })
+    .slice(0, count)
+    .map((p) => ({ ...p, moons: p.moons.slice(0, 5) }));
+
+  const B = partnerOf(random, star.massSol);
+  const wideAu = Math.max(10 ** (1.05 + random() * 1.35), star.radiusSol * 0.00465047 * 25);
+  const out = { companion: B, twin: null, planets: [] };
+  const all = [star, B];
+  if (!triple && random() < 0.42) {
+    B.close = true;
+    B.separationAu = tight(star, B);
+    out.planets = settle(planets, sum(star, B), 'AB', B.separationAu * OUTSIDE, Infinity);
+    if (!out.planets.length) {
+      out.planets = settle(own(`${host} AB`, sum(star, B), star, 6), sum(star, B), 'AB', B.separationAu * OUTSIDE, Infinity);
+    }
+    return out;
+  }
+  B.separationAu = wideAu;
+  if (triple) {
+    const C = partnerOf(random, B.massSol);
+    all.push(C);
+    out.twin = C;
+    if (random() < 0.5) {
+      // A close pair in the middle and a third star far out, with worlds of its own.
+      B.close = true;
+      B.separationAu = tight(star, B);
+      C.about = 'AB';
+      C.separationAu = wideAu;
+      out.planets.push(...settle(planets, sum(star, B), 'AB', B.separationAu * OUTSIDE, wideAu * INSIDE));
+      out.planets.push(...settle(own(`${host} C`, sum(C), C, 4), sum(C), 'C', 0, wideAu * INSIDE));
+    } else {
+      // One star in the middle and a close pair far out, circled together.
+      C.about = 'B';
+      C.separationAu = tight(B, C);
+      out.planets.push(...settle(planets, sum(star), 'A', 0, wideAu * INSIDE));
+      out.planets.push(...settle(own(`${host} BC`, sum(B, C), B, 4), sum(B, C), 'BC', C.separationAu * OUTSIDE, wideAu * INSIDE));
+    }
+  } else {
+    out.planets.push(...settle(planets, sum(star), 'A', 0, wideAu * INSIDE));
+    out.planets.push(...settle(own(`${host} B`, sum(B), B, 5), sum(B), 'B', 0, wideAu * INSIDE));
+  }
+  // Worlds round the whole system: long, cold years with every sun in one part
+  // of the sky. The wider the stars, the less was left out there to make them.
+  if (wideAu < 90 && random() < 0.65) {
+    const centre = sum(...all);
+    const tag = triple ? 'ABC' : 'AB';
+    let aAu = wideAu * (OUTSIDE + random() * 1.2);
+    const count = 1 + Math.floor(random() * 3);
+    for (let k = 0; k < count; k++) {
+      const radiusEarth = random() < 0.45 ? 0.5 + random() * 1.1 : 3 + random() * 8;
+      const name = `${host} ${tag} ${LETTERS[k]}`;
+      const planet = {
+        name,
+        radiusEarth,
+        massEarth: massFromRadius(random, radiusEarth),
+        eccentricity: random() * 0.08,
+        habitable: false,
+        moons: inventMoons(random, name, radiusEarth).slice(0, 6),
+      };
+      out.planets.push({ ...orbitsAt(planet, aAu, centre), orbits: 'all' });
+      aAu *= 1.5 + random() * 0.6;
+    }
+  }
+  return out;
+}
+
 // -------------------------------------------------------------------- names
 
 const ONSETS = ['k', 'v', 's', 't', 'r', 'n', 'm', 'd', 'l', 'th', 'kr', 'z', 'h', 'b', 'p', 'sh', 'g', 'f', 'c', 'dr', 'st', 'br', 'qu'];
@@ -351,6 +483,8 @@ export function inventStarSystem(seed, { absMag, name, world, region, bv }) {
     star.spect = spectralType(star.teff, star.cls);
   }
   const host = name ?? properName(random);
+  const alone = inventPlanetsFor(random, host, star);
+  const multiple = multiplicity(seed || 1, host, star, alone);
   return {
     host,
     teff: star.teff,
@@ -362,7 +496,8 @@ export function inventStarSystem(seed, { absMag, name, world, region, bv }) {
     world,
     generated: true,
     region,
-    planets: inventPlanetsFor(random, host, star),
+    multiple,
+    planets: multiple ? multiple.planets : alone,
   };
 }
 

@@ -328,7 +328,10 @@ export function describe(resolved, context = {}) {
     if (c) {
       const what = c.whiteDwarf ? 'White dwarf' : `${num(c.teff)} K star, ${num(c.radiusSol, 2)} R\u2609`;
       const where = c.separationAu < 1 ? `${num(c.separationAu, 3)} AU` : `${num(c.separationAu, 0)} AU`;
-      add('Companion', `${what} \u00b7 ${where} \u00b7 ${c.close ? 'close binary, planets circle both' : 'wide binary, a second sun'}`, true);
+      add('Companion', `${what} \u00b7 ${where} \u00b7 ${c.close ? 'close pair' : 'wide pair'}`, true);
+      if (c.twin) add('Third star', `${c.twin.whiteDwarf ? 'White dwarf' : `${num(c.twin.teff)} K star, ${num(c.twin.radiusSol, 2)} R\u2609`} \u00b7 ${num(c.twin.separationAu, c.twin.separationAu < 1 ? 3 : 0)} AU from ${c.twin.about === 'B' ? 'the second star' : 'the inner pair'}`, true);
+      const both = system.planets.filter((p) => p.orbits?.length > 1).length;
+      if (both) add('Circling more than one star', `${both} of ${system.planets.length} planets`);
       add('Binary period', c.periodDays < 700 ? `${num(c.periodDays, 1)} d` : `${num(c.periodDays / 365.25, 0)} yr`);
     }
     add(system?.generated ? 'Planets' : 'Known planets', system?.planets?.length ? String(system.planets.length) : null);

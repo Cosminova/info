@@ -1097,10 +1097,35 @@ const tmpArrivalA = new Vector3();
 const tmpArrivalB = new Vector3();
 const tmpArrivalC = new Vector3();
 
+/** Where the star that lights a body of the loaded system stands: the host unless another outshines it there. */
+function exoSunWorld(key) {
+  const local = exoSystem.localOf(key);
+  return (local && exoSystem.lightAt(local).sun.world) ?? exoSystem.position;
+}
+
+/** The direction from a body of the loaded system to the star that lights it. */
+function exoSunDirection(out, local) {
+  return out.copy(exoSystem.lightAt(local).sun.local).sub(local).normalize();
+}
+
+/**
+ * The colour a star's light gives the ground. Paler than the star itself: an
+ * eye under a red sun adapts to it, and a planet lit in the full colour is
+ * that colour and nothing else.
+ */
+function exoSunColour(sun) {
+  if (!sun.light) {
+    const [r, g, b] = colorIndexToLinearRgb(teffToBv(sun.teff ?? SOLAR_TEFF), 1);
+    const peak = Math.max(r, g, b, 1e-6);
+    sun.light = new Color(r / peak, g / peak, b / peak).lerp(new Color(1, 1, 1), 0.45);
+  }
+  return sun.light;
+}
+
 /** The star lighting a body, whether it is ours or the one its own system has. */
 function lightSourceFor(resolved) {
   if (exoSystem && (resolved.key.startsWith('exo:') || resolved.key === exoSystem.key)) {
-    return exoSystem.position;
+    return exoSunWorld(resolved.key);
   }
   return universe.get('sun')?.position ?? null;
 }
@@ -1154,9 +1179,9 @@ function arrivalDirection(resolved, distanceRadii, out) {
   // planet lies, and arriving on the wrong side left it a black disc.
   const local = exoSystem?.localOf(resolved.spec?.key ?? resolved.key);
   const parent = resolved.spec?.parent;
-  const parentLocal = local && parent && parent !== exoSystem.key ? exoSystem.localOf(parent) : null;
+  const parentLocal = local && parent && !exoSystem.suns.some((sun) => sun.key === parent) ? exoSystem.localOf(parent) : null;
   const light = local ? null : lightSourceFor(resolved);
-  const toLight = local ? tmpArrivalB.copy(local).negate()
+  const toLight = local ? exoSunDirection(tmpArrivalB, local)
     : light ? tmpArrivalB.subVectors(light, resolved.position) : null;
   if (toLight && toLight.lengthSq() > 1e-12) toLight.normalize();
 
@@ -1287,6 +1312,7 @@ function unloadExo() {
   // Whichever point stood in for the host star is the star again.
   cosmos.hideStar(null);
   gaia?.hide(-1);
+  deepObjects.hideStar(null);
 }
 
 function maybeLoadExo(key) {
@@ -1503,10 +1529,19 @@ function membersOf(key) {
   // A star with planets. Taken from the live system when this is the one that
   // is loaded, which it is whenever you are actually in it: those specs carry
   // the radii the scene is drawing rather than the archive's earth-radii.
-  if (exoSystem && key === exoSystem.key) {
+  if (exoSystem?.suns.some((sun) => sun.key === key)) {
+    // Each star lists the worlds it holds; the host also those round a pair or
+    // round every star at once.
     const planets = exoSystem.planets
-      .map((item) => ({ key: item.spec.key, name: item.spec.name, radiusKm: item.spec.radiusKm }))
+      .filter((item) => item.spec.parent === key)
+      .map((item) => ({
+        key: item.spec.key,
+        name: item.spec.name,
+        radiusKm: item.spec.radiusKm,
+        note: item.centre.stars.length > 1 ? `circles ${item.centre.stars.length === 2 ? 'both' : 'all three'} stars` : undefined,
+      }))
       .sort((a, b) => b.radiusKm - a.radiusKm);
+    if (key !== exoSystem.key) return planets;
     const liveNames=[exoSystem.companion?.name,exoSystem.companion?.twin?.name];
     const companions = companionsOf(dest).filter(c=>!liveNames.includes(c.name));
     for (const c of [exoSystem?.companion, exoSystem?.companion?.twin]) {
@@ -1997,8 +2032,8 @@ function renderOffset(out, world, frameKey = null, local = null) {
   );
 }
 
-function placeRelative(group, world, key = null) {
-  renderOffset(group.position, world, key);
+function placeRelative(group, world, key = null, local = null) {
+  renderOffset(group.position, world, key, local);
 }
 
 /** Starlight reaching an orbit, in Earth-equivalents. */
@@ -2012,14 +2047,14 @@ function exoFlux(luminositySol, au) {
  * their moons strung out as sparks round the star.
  */
 const tmpDot = new Vector3();
-function addExoDot(body, distanceKm, hostLum, fromStarKm) {
+function addExoDot(body, distanceKm, flux) {
   const palette = body.spec.palette;
   const tint = body.spec.atmosphere?.tint ?? (palette ? palette[0] : [0.8, 0.78, 0.74]);
   renderOffset(tmpDot, body.world, body.spec.key);
   distantBodies.addReflected(tmpDot, tint, {
     radiusKm: body.spec.radiusKm,
     distanceKm,
-    flux: exoFlux(hostLum, fromStarKm / 149597870.7),
+    flux,
     albedo: body.spec.atmosphere ? 0.45 : 0.25,
     limit: 11.5 + 2.5 * Math.log10(Math.max(58 / Math.max(camera.fov, 1e-4), 1)),
   });
@@ -2079,8 +2114,7 @@ function exoReferenceFlux(system, targetKey, hostLum, cameraWorld) {
   if (!chosen) return 1;
   // A moon's own orbit is round its planet, a thousandth of an au: exposing
   // for that much sunlight drew every moon black.
-  const fromStarKm = system.moons.includes(chosen) ? chosen.local?.length() : chosen.spec.orbitKm;
-  return exoFlux(hostLum, (fromStarKm || chosen.spec.orbitKm) / 149597870.7);
+  return chosen.local ? system.lightAt(chosen.local).flux : exoFlux(hostLum, chosen.spec.orbitKm / AU_KM);
 }
 
 /**
@@ -2514,6 +2548,7 @@ function updateRoamFrame() {
   if (sun) consider('sun', sun.position, sun.spec?.radiusKm ?? 696000);
   if (exoSystem) {
     consider(starKey, starPos, exoSystem.star?.radius ?? 1);
+    for (const sun of exoSystem.suns.slice(1)) consider(sun.key, sun.world, sun.star.radius);
     for (const item of exoSystem.planets) {
       if (item.world) consider(item.spec.key, item.world, item.spec.radiusKm);
     }
@@ -2676,11 +2711,12 @@ function starName(c) {
   if (key) return destByKey.get(key)?.name ?? '';
   if (c.kind === 'hyg') return catalogDests.get(c.index)?.name ?? designation('HYG', c.world);
   if (c.kind === 'gaia') return designation('Gaia DR3', c.world);
+  if (c.kind === 'member') return c.name;
   return 'Uncharted star';
 }
 
 function starIdentity(c) {
-  return c.kind === 'gen' ? `g${c.seed}` : c.kind === 'hyg' ? `h${c.index}` : c.kind === 'gaia' ? `a${c.index}` : c.dest.key;
+  return c.kind === 'member' ? `m${c.id}` : c.kind === 'gen' ? `g${c.seed}` : c.kind === 'hyg' ? `h${c.index}` : c.kind === 'gaia' ? `a${c.index}` : c.dest.key;
 }
 
 /** Loads the system of a star found near the camera or clicked on, and returns its key. */
@@ -2705,8 +2741,8 @@ function activateStar(c) {
     } else {
       const system = c.kind === 'gen'
         ? inventStarSystem(c.seed, { absMag: c.absMag, world: c.world, region: c.galaxy?.name })
-        : inventForCatalogStar(identity, { name: designation(c.kind === 'hyg' ? 'HYG' : 'Gaia DR3', c.world), absMag: c.absMag, world: c.world, bv: c.bv });
-      registerLiveSystem(system, c.kind === 'gen' ? (c.galaxy?.name ?? 'Uncharted stars') : 'Nearby stars');
+        : inventForCatalogStar(identity, { name: c.name ?? designation(c.kind === 'hyg' ? 'HYG' : 'Gaia DR3', c.world), absMag: c.absMag, world: c.world, bv: c.bv });
+      registerLiveSystem(system, c.kind === 'gen' ? (c.galaxy?.name ?? 'Uncharted stars') : c.cluster?.spec.name ?? 'Nearby stars');
       key = `star:${system.host}`;
     }
     liveStarKeys.set(identity, key);
@@ -2714,6 +2750,7 @@ function activateStar(c) {
   maybeLoadExo(key);
   if (c.kind === 'gen') cosmos.hideStar(c.seed);
   else if (c.kind === 'gaia') gaia?.hide(c.index);
+  else if (c.kind === 'member') deepObjects.hideStar(c);
   return key;
 }
 
@@ -2737,7 +2774,7 @@ function updateHoles(probe) {
     const spec = cosmos.holeSpecFor(g);
     if (spec) wanted.set(`bh:${spec.key}`, spec);
   }
-  for (const spec of cosmos.nearbyHoles(probe, 400)) wanted.set(`bh:${spec.key}`, spec);
+  for (const spec of cosmos.nearbyHoles(probe)) wanted.set(`bh:${spec.key}`, spec);
   for (const [key, spec] of wanted) {
     if (blackHoles.has(key)) continue;
     const hole = new BlackHole({ ...spec, ra: 0, dec: 0, distPc: 0 });
@@ -2770,6 +2807,8 @@ function updateNeighbourhood(now) {
   };
   const generated = cosmos.nearestStar(probe, 200 * PC_KM);
   if (generated) consider({ kind: 'gen', ...generated });
+  const member = deepObjects.nearestStar(probe, 5 * PC_KM);
+  if (member) consider({ kind: 'member', ...member });
   if (fromSun < 6000 * PC_KM) {
     consider(nearestCatalogStar(probe, 200 * PC_KM));
     const g = gaia?.nearest(probe, 30 * PC_KM);
@@ -2901,7 +2940,7 @@ function pointerOcclusion(nx, ny) {
   }
   if (exoSystem) {
     sphere(exoSystem.key, exoSystem.position, exoSystem.star.radius, exoSystem.key);
-    if (exoSystem.companion) sphere(null, exoSystem.companion.world, exoSystem.companion.star.radius);
+    for (const c of [exoSystem.companion, exoSystem.companion?.twin]) if (c) sphere(c.key, c.world, c.star.radius, c.key);
     for (const item of exoSystem.planets) sphere(item.spec.key, item.world, item.spec.radiusKm, item.spec.key);
     for (const moon of exoSystem.moons) sphere(moon.spec.key, moon.world, moon.spec.radiusKm, moon.spec.key);
   }
@@ -2953,6 +2992,9 @@ function pickNamed(clientX, clientY) {
   }
   if (exoSystem) {
     consider(exoSystem.key, exoSystem.position, exoSystem.star.radius, 0, exoSystem.key);
+    for (const c of [exoSystem.companion, exoSystem.companion?.twin]) {
+      if (c) consider(c.key, c.world, c.star.radius, 0, c.key);
+    }
     for (const item of exoSystem.planets) {
       if (item.world) consider(item.spec.key, item.world, item.spec.radiusKm, 0, item.spec.key);
     }
@@ -3100,6 +3142,14 @@ function pickDot(clientX, clientY) {
       best = { kind: 'gaia', index: i, absMag: gaia.absMag[i], bv: gaia.bv[i], world: new Vector3(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]) };
     }
   }
+  // The members of star clusters, and the young stars inside nebulae.
+  let member = null;
+  deepObjects.forEachStar(cam, (item, index, x, y, z, lum) => {
+    const bonus = starBonus(4.83 - 2.5 * Math.log10(lum) - 1.5, Math.hypot(x, y, z));
+    if (bonus === null || !test(x, y, z, bonus)) return;
+    member = { item, index };
+  });
+  if (member) best = { kind: 'member', ...deepObjects.starRecord(member.item, member.index) };
   // The brightest stars of a galaxy seen from outside it.
   cosmos.sprites.forEachStar(cam, (frame, index, x, y, z, shown, lum) => {
     if (!test(x, y, z, shown * 3)) return;
@@ -3223,6 +3273,9 @@ function collectLabelItems() {
       radius: exoSystem.star.radius,
       major: true,
     });
+    for (const sun of exoSystem.suns.slice(1)) {
+      pushLabel({ key: sun.key, name: sun.name, position: sun.world, offset: labelOffset(sun.world, sun.key), radius: sun.star.radius, major: true });
+    }
     for (const item of exoSystem.planets) {
       if (item.world) {
         pushLabel({
@@ -3767,7 +3820,8 @@ function frame(now) {
       const distance = cameraLocalIn(item.world, item.spec.key, tmpCameraLocal).length();
       const apparentPixels = (item.spec.radiusKm / distance) * pixelsPerRadian * 2;
       item.planet.group.visible = apparentPixels > 0.7;
-      if (apparentPixels < 3) addExoDot(item, distance, hostLum, item.local.length());
+      const light = exoSystem.lightAt(item.local);
+      if (apparentPixels < 3) addExoDot(item, distance, light.flux);
       if (!item.planet.group.visible) continue;
       // Once, and only for a world close enough to be worth it: the waterline
       // has to be measured against this planet's own relief.
@@ -3779,9 +3833,10 @@ function frame(now) {
       // Into the planet's own tilted frame, which the surface and rings are drawn in.
       const unspin = tmpBodyInverse.copy(item.planet.spin.quaternion).invert();
       tmpCameraLocal.applyQuaternion(unspin);
-      tmpSunLocal.copy(item.local).negate().normalize().applyQuaternion(unspin);
+      tmpSunLocal.copy(light.sun.local).sub(item.local);
+      const sunKm = tmpSunLocal.length();
+      tmpSunLocal.normalize().applyQuaternion(unspin);
       tmpViewLocal.copy(tmpViewDir).normalize().applyQuaternion(unspin);
-      const au = item.spec.orbitKm / 149597870.7;
       patchTotal += item.planet.update({
         cameraLocal: tmpCameraLocal,
         sunLocal: tmpSunLocal.copy(tmpSunLocal),
@@ -3789,8 +3844,8 @@ function frame(now) {
         detailScale: walkingDetail() ?? quality.terrainDetail,
         patchScale: walkingDetail('patch') ?? quality.patchScale,
         microDetail: quality.microDetail,
-        sunColour,
-        sunIntensity: exoSunIntensity(exoFlux(hostLum, au), exoReference, state.exposure),
+        sunColour: exoSunColour(light.sun),
+        sunIntensity: exoSunIntensity(light.flux, exoReference, state.exposure),
         viewLocal: tmpViewLocal,
         coneCos,
         groundKm: cameraGround.key === item.spec.key ? cameraGround.km : 0,
@@ -3800,8 +3855,8 @@ function frame(now) {
         u.uSunDir.value.copy(tmpSunLocal);
         u.uCameraLocal.value.copy(tmpCameraLocal);
         u.uSunIntensity.value = item.planet.material.uniforms.uSunIntensity.value;
-        u.uSunColour.value.copy(sunColour);
-        u.uSunAngular.value=Math.asin(Math.min(1,exoSystem.star.radius/Math.max(item.local.length(),1)));
+        u.uSunColour.value.copy(exoSunColour(light.sun));
+        u.uSunAngular.value=Math.asin(Math.min(1,light.sun.star.radius/Math.max(sunKm,1)));
         u.uPixelsPerRadian.value = pixelsPerRadian;
         item.rings.mesh.visible = state.showRings;
       }
@@ -3811,11 +3866,11 @@ function frame(now) {
       const distance = cameraLocalIn(moon.world, moon.spec.key, tmpCameraLocal).length();
       const apparentPixels = (moon.spec.radiusKm / distance) * pixelsPerRadian * 2;
       moon.planet.group.visible = apparentPixels > 0.7;
-      if (apparentPixels < 3) addExoDot(moon, distance, hostLum, moon.local.length());
+      const light = exoSystem.lightAt(moon.local);
+      if (apparentPixels < 3) addExoDot(moon, distance, light.flux);
       if (!moon.planet.group.visible) continue;
       placeRelative(moon.planet.group, moon.world, moon.spec.key);
-      tmpSunLocal.copy(moon.local).negate().normalize();
-      const au = moon.local.length() / 149597870.7;
+      exoSunDirection(tmpSunLocal, moon.local);
       patchTotal += moon.planet.update({
         cameraLocal: tmpCameraLocal,
         sunLocal: tmpSunLocal,
@@ -3823,8 +3878,8 @@ function frame(now) {
         detailScale: walkingDetail() ?? quality.terrainDetail,
         patchScale: walkingDetail('patch') ?? quality.patchScale,
         microDetail: quality.microDetail,
-        sunColour,
-        sunIntensity: exoSunIntensity(exoFlux(hostLum, au), exoReference, state.exposure),
+        sunColour: exoSunColour(light.sun),
+        sunIntensity: exoSunIntensity(light.flux, exoReference, state.exposure),
         viewLocal: moon.spec.radiusKm / distance > 0.04 ? null : tmpViewDir,
         coneCos: moon.spec.radiusKm / distance > 0.04 ? -1 : coneCos,
         groundKm: cameraGround.key === moon.spec.key ? cameraGround.km : 0,
@@ -4059,7 +4114,7 @@ function setTestLighting(mode = 'day') {
   for (let i = 0; i < 96; i++) {
     const time = start + period * i / 96;
     exoSystem.place(new Date(time), controls.worldPosition);
-    const sun = item.local.clone().negate().normalize();
+    const sun = exoSunDirection(new Vector3(), item.local);
     const score = sun.dot(controls.walkLocal) * (mode === 'night' ? -1 : 1);
     if (score > best) { best = score; chosen = time; }
   }
@@ -4196,7 +4251,7 @@ window.cosminova = {
     controls.stopFlight();
     const item = exoSystem.get(key);
     if (!item) return null;
-    const toStar = exoSystem.localOf(key)?.clone().negate().normalize() ?? new Vector3().subVectors(exoSystem.position, item.position).normalize();
+    const toStar = (exoSystem.localOf(key) ? exoSunDirection(new Vector3(), exoSystem.localOf(key)) : null) ?? new Vector3().subVectors(exoSystem.position, item.position).normalize();
     const axis = new Vector3(0, 1, 0);
     const direction = toStar
       .clone()
@@ -4487,9 +4542,9 @@ window.cosminova = {
     universe.update(state.date);
     const home = universe.get(key);
     const body = home ? home.position : resolveWorld(key).position;
-    const star = home ? universe.get('sun').position : exoSystem.position;
+    const star = home ? universe.get('sun').position : exoSunWorld(key);
     const local=home?null:exoSystem?.localOf(key);
-    const toSun = local ? local.clone().negate().normalize() : new Vector3().subVectors(star, body).normalize();
+    const toSun = local ? exoSunDirection(new Vector3(), local) : new Vector3().subVectors(star, body).normalize();
     if(toSun.lengthSq()<.001)toSun.set(0,0,1);
     const axis = new Vector3(0, 1, 0);
     const direction = toSun

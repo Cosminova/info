@@ -15,6 +15,7 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const IDENTITY = new Quaternion();
 const ZERO = Object.freeze(new Vector3());
 const TILT_AXIS = new Vector3();
+const tmpMiddle = new Vector3();
 
 /**
  * The key a planet or moon of another star is known by, everywhere.
@@ -247,18 +248,35 @@ export class ExoSystem {
     });
     this.star.group.name = this.key;
     this.companion = companionFor(system, teff);
-    if (this.companion?.close) this.luminositySol += this.companion.luminositySol;
-
     if(this.companion){
-      this.companion.key=`${this.key}:B`;this.companion.name=this.companion.name??`${system.host} companion${this.companion.modeled ? " (modeled)" : " B"}`;
-      if(this.companion.twin){this.companion.twin.key=`${this.key}:C`;this.companion.twin.name=this.companion.twin.name??`${system.host} companion C`;}
+      this.companion.key=`${this.key}:B`;this.companion.name=this.companion.name??(system.generated?`${system.host} B`:`${system.host} companion${this.companion.modeled ? " (modeled)" : " B"}`);
+      if(this.companion.twin){this.companion.twin.key=`${this.key}:C`;this.companion.twin.name=this.companion.twin.name??(system.generated?`${system.host} C`:`${system.host} companion C`);}
     }
+    const twin = this.companion?.twin;
+    /** Every star of the system: the host first, `local` its offset from the host. */
+    this.suns = [
+      { key: this.key, name: system.host, star: this.star, teff, luminositySol: this.luminositySol, massSol: system.massSol || 1, local: ZERO },
+      ...[this.companion, twin].filter(Boolean),
+    ];
+    const [a, b, c] = this.suns;
+    // What a planet can circle: one star, the middle of a pair, or the middle
+    // of everything. Each entry's `local` is refilled by `place`.
+    const centre = (key, stars) => ({ key, stars, local: new Vector3() });
+    this.centres = {
+      A: centre(this.key, [a]),
+      B: b && centre(b.key, [b]),
+      C: c && centre(c.key, [c]),
+      AB: b && centre(this.key, [a, b]),
+      BC: c && centre(b.key, [b, c]),
+      all: centre(this.key, this.suns),
+    };
     this.planets = [];
     this.moons = [];
     for (const entry of system.planets) {
       if (!entry.aAu && !entry.periodDays) continue;
       const described = describePlanet(entry, { starTeff: system.teff, aAu: entry.aAu });
-      const spec = { ...specFromPlanet(entry, described, this.key), ...PORTRAITS[entry.name] };
+      const centre = this.centres[entry.orbits] ?? (this.companion?.close ? this.centres.AB : this.centres.A);
+      const spec = { ...specFromPlanet(entry, described, centre.key), ...PORTRAITS[entry.name] };
       if (!spec.aAu) {
         spec.aAu = entry.periodDays ? Math.cbrt((entry.periodDays / 365.25) ** 2 * (system.massSol || 1)) : 0.5;
       }
@@ -266,13 +284,13 @@ export class ExoSystem {
       spec.orbitDays = entry.periodDays || 365 * Math.pow(spec.aAu, 1.5);
       // Round a close pair, a planet can only survive well outside the pair
       // itself, the way Kepler-16b circles both its suns.
-      if (this.companion?.close && spec.orbitKm < this.companion.separationKm * 3.5) {
+      if (!entry.orbits && this.companion?.close && spec.orbitKm < this.companion.separationKm * 3.5) {
         spec.orbitKm = this.companion.separationKm * (3.5 + hashAngle(`${entry.name}:cb`) * 0.3);
         spec.aAu = spec.orbitKm / AU_KM;
         spec.orbitDays = 365.25 * Math.sqrt(spec.aAu ** 3 / Math.max((system.massSol || 1) + this.companion.massSol, 0.1));
       }
       const planet = new Planet(spec);
-      const item = { spec, planet, angle0: hashAngle(entry.name), moons: [] };
+      const item = { spec, planet, centre, angle0: hashAngle(entry.name), moons: [] };
       // Giants out past where ice survives; a hot Jupiter's would have boiled off.
       // A rocky world keeps one now and then too, from a moon torn apart.
       const ringRoll = hashAngle(`${entry.name}:rings`);
@@ -321,22 +339,12 @@ export class ExoSystem {
     const days = date.getTime() / 86400000;
     const host = this.position;
     this.star.group.position.set(host.x - cameraWorld.x, host.y - cameraWorld.y, host.z - cameraWorld.z);
-    if (this.companion) {
-      const c = this.companion;
-      const angle = c.phase + (days / c.periodDays) * Math.PI * 2;
-      c.local.set(c.separationKm * Math.cos(angle), c.separationKm * Math.sin(angle) * Math.sin(c.incl), c.separationKm * Math.sin(angle) * Math.cos(c.incl));
-      c.world.copy(host).add(c.local);
-      if (c.twin) {
-        // Beside the first star, across the line of sight from the host.
-        const t = c.twin;
-        t.local.set(-c.local.z, 0, c.local.x).setLength(t.offsetKm).add(c.local);
-        t.world.copy(host).add(t.local);
-      }
-    }
+    this.placeSuns(days);
+    for (const sun of this.suns) if (sun.world) sun.world.copy(host).add(sun.local);
     for (const item of this.planets) {
       const angle = item.angle0 + (days / item.spec.orbitDays) * Math.PI * 2;
       item.local = item.local || new Vector3();
-      orbitOffset(item.local, exoOrbit(item.spec), angle);
+      orbitOffset(item.local, exoOrbit(item.spec), angle).add(item.centre.local);
       item.world = item.world || new Vector3();
       item.world.copy(host).add(item.local);
       item.planet.group.position.copy(item.world).sub(cameraWorld);
@@ -349,6 +357,55 @@ export class ExoSystem {
         moon.planet.group.position.copy(moon.world).sub(cameraWorld);
       }
     }
+  }
+
+  /**
+   * The other stars about the host, and the point each set of planets circles.
+   * The host is held still and everything else moves round it, which is the
+   * frame the rest of the program measures from.
+   */
+  placeSuns(days) {
+    const b = this.companion;
+    if (!b) return;
+    const c = b.twin;
+    const ring = (out, star, km = star.separationKm) => {
+      const angle = star.phase + (days / star.periodDays) * Math.PI * 2;
+      return out.set(km * Math.cos(angle), km * Math.sin(angle) * Math.sin(star.incl), km * Math.sin(angle) * Math.cos(star.incl));
+    };
+    ring(b.local, b);
+    if (c?.about === 'B') {
+      // The far pair round its own middle, which is what circles the host.
+      const share = c.massSol / (b.massSol + c.massSol);
+      const middle = tmpMiddle.copy(b.local);
+      ring(c.local, c);
+      b.local.addScaledVector(c.local, -share);
+      c.local.multiplyScalar(1 - share).add(middle);
+    } else if (c) {
+      const share = b.massSol / ((this.system.massSol || 1) + b.massSol);
+      ring(c.local, c).addScaledVector(b.local, share);
+    }
+    for (const at of Object.values(this.centres)) {
+      if (!at) continue;
+      const mass = at.stars.reduce((t, s) => t + s.massSol, 0);
+      at.local.set(0, 0, 0);
+      for (const sun of at.stars) at.local.addScaledVector(sun.local, sun.massSol / mass);
+    }
+  }
+
+  /** The star that lights a place most, and all the starlight there in Earths' sunlight. */
+  lightAt(local) {
+    let best = this.suns[0];
+    let most = -1;
+    let flux = 0;
+    for (const sun of this.suns) {
+      const f = sun.luminositySol * AU_KM ** 2 / Math.max(local.distanceToSquared(sun.local), 1);
+      flux += f;
+      if (f > most) {
+        most = f;
+        best = sun;
+      }
+    }
+    return { sun: best, flux };
   }
 
   /** A body's exact offset from the host star, or null if it is not one of this system's. */
@@ -435,21 +492,17 @@ export class ExoSystem {
 }
 
 /**
- * A second star, for a third of the invented systems: about the fraction of
- * Sun-like stars that have one. Either a close pair the planets orbit both of,
- * or a wide companion far beyond the planets that is a second sun in their
- * sky; now and then a white dwarf, the burnt-out core of what was once the
- * brighter of the two. Catalogue systems keep the stars they are known to have.
+ * The other stars of a system. Invented ones were planned together with their
+ * planets; catalogue systems keep the stars they are known to have, and one
+ * only recorded as double gets a modelled partner far beyond its planets.
  */
 function companionFor(system, teff) {
-  if (!system.generated) {
-    const known=knownCompanion(system);
-    if(known)return known;
-    if(!(system.starCount>1))return null;
-  }
+  if (system.generated) return plannedCompanion(system);
+  const known=knownCompanion(system);
+  if(known)return known;
+  if(!(system.starCount>1))return null;
   const random = seeded(hashName(`${system.host}:companion`));
-  if (system.generated && random() > 0.34) return null;
-  const close = system.generated && random() < 0.4;
+  const close = false;
   const whiteDwarf = random() < 0.12;
   const radiusA = system.radiusSol || 1;
   const teffB = whiteDwarf ? 9000 + random() * 16000 : clamp(teff * (0.5 + random() * 0.6), 2700, 32000);
@@ -471,7 +524,7 @@ function companionFor(system, teff) {
   const luminositySol = radiusSol ** 2 * (teffB / 5772) ** 4;
   const info = {
     close,
-    modeled: !system.generated,
+    modeled: true,
     whiteDwarf,
     teff: teffB,
     radiusSol,
@@ -491,6 +544,38 @@ function companionFor(system, teff) {
     local: new Vector3(),
     world: new Vector3(),
   };
+}
+
+/** The stars an invented system was given along with its planets; see `multiplicity`. */
+function plannedCompanion(system) {
+  const plan = system.multiple;
+  if (!plan) return null;
+  const random = seeded(hashName(`${system.host}:companion`));
+  const massA = system.massSol || 1;
+  const build = (star, tag, aroundSol) => ({
+    close: Boolean(star.close),
+    whiteDwarf: star.cls === 'white-dwarf',
+    teff: star.teff,
+    radiusSol: star.radiusSol,
+    massSol: star.massSol,
+    separationAu: star.separationAu,
+    separationKm: star.separationAu * AU_KM,
+    periodDays: 365.25 * Math.sqrt(star.separationAu ** 3 / Math.max(aroundSol + star.massSol, 0.1)),
+    luminositySol: star.lumSol,
+    star: starFor(star.teff, star.radiusSol, `${system.host}:${tag}`),
+    phase: random() * Math.PI * 2,
+    // Near the plane the planets keep, so none of them is stirred up.
+    incl: (random() - 0.5) * 0.12,
+    about: star.about,
+    local: new Vector3(),
+    world: new Vector3(),
+  });
+  const { companion: b, twin: c } = plan;
+  const companion = build(b, 'B', massA + (c?.about === 'B' ? c.massSol : 0));
+  companion.star.group.name = `star:${system.host}:B`;
+  if (c) companion.twin = build(c, 'C', c.about === 'B' ? b.massSol : massA + b.massSol);
+  system.companionInfo = companion;
+  return companion;
 }
 
 /**
@@ -540,8 +625,15 @@ function knownCompanion(system) {
   system.companionInfo = info;
   const twin = known.twin && {
     name:known.twin.name,
+    teff: known.twin.teff,
     star: starFor(known.twin.teff, known.twin.radiusSol, `${system.host}:twin`),
-    offsetKm: known.twin.offsetAu * AU_KM,
+    about: 'B',
+    massSol: known.twin.massSol ?? known.massSol * 0.85,
+    separationAu: known.twin.offsetAu,
+    separationKm: known.twin.offsetAu * AU_KM,
+    periodDays: 365.25 * Math.sqrt(known.twin.offsetAu ** 3 / (known.massSol * 1.85)),
+    phase: random() * Math.PI * 2,
+    incl: 0.2,
     luminositySol: known.twin.radiusSol ** 2 * (known.twin.teff / 5772) ** 4,
     local: new Vector3(),
     world: new Vector3(),

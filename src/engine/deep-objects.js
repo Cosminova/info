@@ -719,6 +719,7 @@ function buildCluster(spec) {
   const positions = new Float32Array(n * 3);
   const colours = new Float32Array(n * 3);
   const lum = new Float32Array(n);
+  const teffs = new Float32Array(n);
   const globular = spec.type === 'globular';
   const turnoff = globular ? 0.85 : Math.min(60, (10000 / Math.max(spec.ageMyr, 0.5)) ** (1 / 2.5));
   const lo = 0.3 ** -1.35;
@@ -763,8 +764,10 @@ function buildCluster(spec) {
     colours[i * 3 + 1] = cg;
     colours[i * 3 + 2] = cb;
     lum[i] = L;
+    teffs[i] = teff;
   }
   const geometry = new BufferGeometry();
+  geometry.userData.teff = teffs;
   geometry.setAttribute('position', new Float32BufferAttribute(positions, 3));
   geometry.setAttribute('color', new Float32BufferAttribute(colours, 3));
   geometry.setAttribute('lum', new Float32BufferAttribute(lum, 1));
@@ -1122,6 +1125,33 @@ export function createDeepObjects(catalogue = {}) {
 
   const local = new Vector3();
   const drawn = [];
+  // The one star standing as a full system just now, taken out of the points.
+  let hidden = null;
+  const starsOf = (item) => item.points ?? item.stars ?? null;
+  const starItems = [...nebulaList, ...clusterList];
+
+  /** The star's own description, for turning a point of light into a system. */
+  function starRecord(item, index) {
+    const { attributes, userData } = starsOf(item).geometry;
+    const p = attributes.position.array;
+    const lum = hidden?.item === item && hidden.index === index ? hidden.lum : attributes.lum.array[index];
+    return {
+      id: `${item.spec.key}:${index}`,
+      name: `${item.spec.name} ${index + 1}`,
+      absMag: 4.83 - 2.5 * Math.log10(Math.max(lum, 1e-5)),
+      bv: bvOf(userData.teff[index]),
+      world: new Vector3(p[index * 3], p[index * 3 + 1], p[index * 3 + 2]).multiplyScalar(item.radiusKm).add(item.world),
+      cluster: item,
+      index,
+    };
+  }
+
+  function setLum(item, index, value) {
+    const attr = starsOf(item)?.geometry.attributes.lum;
+    if (!attr) return;
+    attr.array[index] = value;
+    attr.needsUpdate = true;
+  }
   let frame = 0;
 
   /** The `limit` largest of `items` on screen, by apparent pixel radius. */
@@ -1146,6 +1176,60 @@ export function createDeepObjects(catalogue = {}) {
     neutronStars,
     get(key) {
       return nebulae.get(key) ?? clusters.get(key) ?? neutronStars.get(key) ?? null;
+    },
+    starRecord,
+    /**
+     * Every star of the clusters and nebulae now drawn: `visit` gets the
+     * object, the star's index, its camera-relative position in km as drawn,
+     * and its luminosity in Suns.
+     */
+    forEachStar(cameraWorld, visit) {
+      if (!group.visible) return;
+      for (const item of starItems) {
+        const points = item.parent && starsOf(item);
+        if (!points) continue;
+        const p = points.geometry.attributes.position.array;
+        const lum = points.geometry.attributes.lum.array;
+        const s = item.group.scale.x;
+        const cx = item.world.x - cameraWorld.x;
+        const cy = item.world.y - cameraWorld.y;
+        const cz = item.world.z - cameraWorld.z;
+        for (let i = 0; i < lum.length; i++) {
+          if (lum[i] > 0) visit(item, i, cx + p[i * 3] * s, cy + p[i * 3 + 1] * s, cz + p[i * 3 + 2] * s, lum[i]);
+        }
+      }
+    },
+    /** The nearest member star of a cluster or nebula the camera is in or beside. */
+    nearestStar(world, maxKm) {
+      let best = null;
+      let bestKm = maxKm;
+      for (const item of starItems) {
+        const points = item.parent && starsOf(item);
+        if (!points || item.world.distanceTo(world) > item.radiusKm + maxKm) continue;
+        const p = points.geometry.attributes.position.array;
+        const s = item.radiusKm;
+        const cx = item.world.x - world.x;
+        const cy = item.world.y - world.y;
+        const cz = item.world.z - world.z;
+        for (let i = 0, n = p.length / 3; i < n; i++) {
+          const d = Math.hypot(cx + p[i * 3] * s, cy + p[i * 3 + 1] * s, cz + p[i * 3 + 2] * s);
+          if (d < bestKm) {
+            bestKm = d;
+            best = { item, index: i };
+          }
+        }
+      }
+      return best ? { ...starRecord(best.item, best.index), distanceKm: bestKm } : null;
+    },
+    /** Takes a star out of its cluster while its system is loaded; null puts it back. */
+    hideStar(record) {
+      if (hidden && record && hidden.item === record.cluster && hidden.index === record.index) return;
+      if (hidden) setLum(hidden.item, hidden.index, hidden.lum);
+      hidden = null;
+      if (!record || !starsOf(record.cluster)) return;
+      const lum = starsOf(record.cluster).geometry.attributes.lum.array[record.index];
+      hidden = { item: record.cluster, index: record.index, lum };
+      setLum(record.cluster, record.index, 0);
     },
     /**
      * What the sky behind everything looks like from here: the glow of the
@@ -1219,7 +1303,9 @@ export function createDeepObjects(catalogue = {}) {
         const on = clustersDrawn.has(cluster);
         cluster.show(group, on, frame);
         if (on) {
+          const fresh = !cluster.points;
           cluster.build();
+          if (fresh && hidden?.item === cluster) setLum(cluster, hidden.index, 0);
           place(cluster.group, cluster.world);
         } else if (cluster.points && frame - cluster.shownAt > CLUSTER_KEEP) {
           cluster.release();
