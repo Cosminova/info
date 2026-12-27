@@ -97,7 +97,7 @@ html:not(.is-touch) .topbar > .btn.is-icon { display: none; }
   border-radius: calc(18px * var(--ui-scale));
   overflow: hidden;
   z-index: 3;
-  transition: width var(--t-mid) var(--ease), margin var(--t-mid) var(--ease);
+  transition: width var(--t-mid) var(--ease);
 }
 .rail-item { height: calc(36px * var(--ui-scale)); border-radius: calc(12px * var(--ui-scale)); border: 0; color: var(--dim); }
 .rail-item:hover { background: var(--surface-hover); color: var(--ink); }
@@ -105,16 +105,14 @@ html:not(.is-touch) .topbar > .btn.is-icon { display: none; }
 .rail-item .rail-label { font-size: var(--fs-small); }
 .rail-sep { margin: calc(4px * var(--ui-scale)) calc(8px * var(--ui-scale)); background: var(--hair); }
 
-/* Under the pointer it opens into names, over whatever is beside it rather than
-   pushing that along. */
+/* Under the pointer it opens into names and moves an open panel along, so that
+   neither covers the other. Only focus from the keyboard holds it open: a click
+   leaves focus behind too, and it stayed wide after the pointer had gone. */
 @media (hover: hover) and (min-width: 681px) {
-  .rail:hover, .rail:focus-within {
-    width: var(--rail-w-open);
-    margin-right: calc(var(--rail-w) - var(--rail-w-open));
-    background: var(--glass-2);
-  }
-  .rail:hover .rail-item .rail-label, .rail:focus-within .rail-item .rail-label { opacity: 1; }
+  .rail:hover, .rail:has(:focus-visible) { width: var(--rail-w-open); background: var(--glass-2); }
+  .rail:hover .rail-item .rail-label, .rail:has(:focus-visible) .rail-item .rail-label { opacity: 1; }
 }
+.rail { flex: none; }
 
 /* ----------------------------------------------------------------- panels */
 
@@ -124,6 +122,14 @@ html:not(.is-touch) .topbar > .btn.is-icon { display: none; }
 .panel-title { font-size: var(--fs-small); font-weight: 600; letter-spacing: 0.02em; text-transform: none; color: var(--ink); }
 .panel-body { padding: calc(6px * var(--ui-scale)) calc(16px * var(--ui-scale)) calc(16px * var(--ui-scale)); }
 .panel-dock .panel-body { max-height: min(58vh, calc(620px * var(--ui-scale))); }
+/* One panel to a column is unfolded, and has all the height the others leave. */
+@media (min-width: 681px) {
+  .panel-dock { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; }
+  .panel-dock[hidden] { display: none; }
+  .panel-dock.is-collapsed, .panel-dock .panel-head { flex: none; }
+  .panel-dock .panel-collapse { flex: 0 1 auto; min-height: 0; }
+  .panel-dock .panel-body { max-height: none; }
+}
 .section-title { letter-spacing: 0.02em; text-transform: none; font-size: var(--fs-tiny); font-weight: 600; color: var(--dim); }
 .badge { border: 0; padding: 0; letter-spacing: 0.01em; text-transform: capitalize; font-size: var(--fs-tiny); font-weight: 600; }
 
@@ -158,10 +164,8 @@ html:not(.is-touch) .topbar > .btn.is-icon { display: none; }
 .obj-portrait {
   width: 100%;
   height: calc(176px * var(--ui-scale));
-  object-fit: cover;
+  object-fit: contain;
   background: none;
-  -webkit-mask-image: linear-gradient(#000 72%, transparent);
-  mask-image: linear-gradient(#000 72%, transparent);
 }
 .obj-hero + * .obj-head { margin-top: calc(4px * var(--ui-scale)); }
 .kv dd.is-text { text-align: right; }
@@ -369,6 +373,9 @@ html.is-touch .pv kbd { display: none; }
 
 /* ---------------------------------------------------------- system panel */
 
+.system-orrery { max-width: none; margin-top: 4px; overflow: visible; }
+.orrery-name { font-size: 7.5px; fill: var(--dim); text-anchor: middle; pointer-events: none; paint-order: stroke; stroke: rgb(4 7 12 / 0.85); stroke-width: 2.2px; }
+.orrery-name.is-active { fill: var(--accent); font-weight: 600; }
 .system-preview-strip { gap: 2px; padding: 8px 0; scrollbar-width: none; }
 .system-preview-item { flex: 0 0 calc(76px * var(--ui-scale)); gap: 5px; padding: 5px 2px; border-radius: 10px; font-size: var(--fs-tiny); }
 .system-preview-item:hover { background: var(--surface-hover); }

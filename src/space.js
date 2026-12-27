@@ -1595,7 +1595,6 @@ function craftRecord(key) {
 
 const J2000_MS = Date.UTC(2000, 0, 1, 12, 0, 0);
 
-/** Everything orbiting `key`, largest first, for the system panel and menus. */
 /** How far out something circles, for putting a system's worlds in order; unknown is last. */
 function orbitOrder(key) {
   const body = BODY_BY_KEY.get(key);
@@ -1607,6 +1606,7 @@ function orbitOrder(key) {
   return (record.aAu ?? Math.cbrt((record.periodDays ?? Infinity) / 365.25) ** 2) * AU_KM;
 }
 
+/** Everything orbiting `key`, largest first, for the system panel and menus. */
 function satellitesOf(key) {
   const carried = BODIES.filter((b) => b.parent === key);
   const moons = MOONS.filter((m) => m.parent === key);

@@ -126,6 +126,14 @@ function askForTheWholeScreen() {
   tag.content = `${tag.content}, viewport-fit=cover`;
 }
 
+/** Worlds painted from photographs have no palette to take the map's colour from. */
+const ORRERY_TINTS = {
+  sun: '#ffcf7a', mercury: '#a79c92', venus: '#e6c88f', earth: '#5d93d6', moon: '#c9c6c1', mars: '#d2714a',
+  jupiter: '#d9b48c', saturn: '#e4cf9f', uranus: '#9fdbe0', neptune: '#5b7fe0', pluto: '#cdb294',
+  io: '#e5d36a', europa: '#d9cdb8', ganymede: '#a3968a', callisto: '#7d7166', titan: '#dda54e',
+};
+const ORRERY_NAMED_KM = 2400;
+
 export function createExplorerUI(config) {
   const {
     root, labelRoot, canvas, controls, camera, state,
@@ -215,17 +223,34 @@ export function createExplorerUI(config) {
   const startClosed = platform.deviceClass === 'phone';
   const narrow = window.matchMedia('(max-width: 680px)');
 
+  /** The other panels open in the same column as this one. */
+  const besidePanel = (made) => [...panels.values()]
+    .filter((o) => o !== made && !o.root.hidden && o.root.parentElement === made.root.parentElement);
+
+  /**
+   * A column is one screen high, so one panel in it is unfolded at a time and
+   * the rest wait as their title bars. Sharing the height cut every one short.
+   */
+  function unfoldPanel(made) {
+    if (made.collapsed) made.setCollapsed(false);
+    for (const other of besidePanel(made)) if (!other.collapsed) other.setCollapsed(true);
+  }
+
   function registerPanel(id, made, region) {
     panels.set(id, made);
     region.append(made.root);
     show(made.root, !startClosed && prefs.get(`panels.${id}`, false));
+    if (!made.root.hidden && besidePanel(made).some((o) => !o.collapsed)) made.setCollapsed(true);
+    // After the header's own listener, which has folded or unfolded it by now.
+    made.head.addEventListener('click', () => { if (!made.collapsed) unfoldPanel(made); });
     return made;
   }
 
   function togglePanel(id, force) {
     const made = panels.get(id);
     if (!made) return;
-    const next = force === undefined ? made.root.hidden : force;
+    // Asking for one that is open but folded means wanting to see it.
+    const next = force === undefined ? made.root.hidden || made.collapsed : force;
     // Below 680 points the left and right docks overlap, so a second panel
     // would land on top of the first.
     if (next && narrow.matches) {
@@ -237,6 +262,7 @@ export function createExplorerUI(config) {
       }
     }
     show(made.root, next);
+    if (next) unfoldPanel(made);
     prefs.set(`panels.${id}`, next);
     if (next) made.root.classList.add('is-entering');
     syncRail();
@@ -1116,7 +1142,7 @@ export function createExplorerUI(config) {
 
   /**
    * A small plan view of the system: the primary in the middle, each member on
-   * a ring of its own in the order the tree lists them, and moons clustered
+   * a ring of its own in their real order outwards, and moons clustered
    * round their planet. Not to scale; it shows what is there and what goes
    * round what, and every body in it can be clicked.
    */
@@ -1130,13 +1156,14 @@ export function createExplorerUI(config) {
     };
     const svg = node('svg', { viewBox: `0 0 ${SIZE} ${SIZE}`, class: 'system-orrery', role: 'img', 'aria-label': `${root.name} system` });
     const tintOf = (key, fallback) => {
+      if (ORRERY_TINTS[key]) return ORRERY_TINTS[key];
       const rgb = resolveWorld(key)?.spec?.palette?.[0];
       return rgb ? `rgb(${rgb.map((c) => Math.round(c * 255)).join(',')})` : fallback;
     };
     const kindOf = (row) => {
       const kind = resolveWorld(row.key)?.kind;
       if (row.key.startsWith('bh:') || kind === 'black-hole') return 'hole';
-      if (kind === 'star' || row.note?.includes('star')) return 'star';
+      if (row.key === 'sun' || kind === 'star' || row.note?.includes('star')) return 'star';
       return 'body';
     };
     const bodyDot = (row, x, y, r, kind) => {
@@ -1157,8 +1184,11 @@ export function createExplorerUI(config) {
       group.addEventListener('keydown', (event) => { if (event.key === 'Enter') go(); });
       return group;
     };
-    const rows = root.children.slice(0, 14);
+    // With too many to draw, the largest stay, still in their order outwards.
+    const largest = new Set([...root.children].sort((a, b) => (b.radiusKm ?? 0) - (a.radiusKm ?? 0)).slice(0, 14));
+    const rows = root.children.filter((row) => largest.has(row));
     const radiusPx = (km, kind) => (kind === 'star' ? 4.5 : Math.min(Math.max(Math.log10(Math.max(km ?? 1000, 100)) * 1.6 - 3.2, 1.6), 5.5));
+    const names = [];
     rows.forEach((row, i) => {
       const orbit = 22 + ((MID - 30) * (i + 1)) / Math.max(rows.length, 1);
       svg.append(node('circle', { cx: MID, cy: MID, r: orbit, class: 'orrery-orbit' }));
@@ -1173,8 +1203,13 @@ export function createExplorerUI(config) {
         svg.append(bodyDot(moon, x + reach * Math.cos(a), y + reach * Math.sin(a), 1.4, kindOf(moon)));
       });
       svg.append(bodyDot(row, x, y, r, kind));
+      // Named where there is room: every body of a small system, the planets of a large one.
+      if (rows.length > 6 && kind === 'body' && (row.radiusKm ?? 0) < ORRERY_NAMED_KM) return;
+      const label = node('text', { x, y: y + r + 9, class: `orrery-name${state.target === row.key ? ' is-active' : ''}` });
+      label.textContent = row.name;
+      names.push(label);
     });
-    svg.append(bodyDot(root, MID, MID, kindOf(root) === 'body' ? 7 : 8, kindOf({ key: root.key, note: rootResolved?.kind === 'star' ? 'star' : '' })));
+    svg.append(bodyDot(root, MID, MID, kindOf(root) === 'body' ? 7 : 8, kindOf({ key: root.key, note: rootResolved?.kind === 'star' ? 'star' : '' })), ...names);
     return svg;
   }
 
@@ -1203,7 +1238,10 @@ export function createExplorerUI(config) {
     const collect=(key,seen=new Set(),depth=0)=>{
       if(depth>3||seen.has(key))return [];
       const next=new Set(seen).add(key);
-      return hooks.satellitesOf(key).map(row=>({...row,children:collect(row.key,next,depth+1)}));
+      // Outwards from the middle, as they really lie; those with no known orbit come last.
+      const far=(row)=>Math.min(hooks.orbitOrder(row.key),Number.MAX_VALUE);
+      return hooks.satellitesOf(key).map(row=>({...row,children:collect(row.key,next,depth+1)}))
+        .sort((a,b)=>far(a)-far(b));
     };
     const members=collect(rootKey);
     const signature=JSON.stringify([rootKey,state.target,members]);
