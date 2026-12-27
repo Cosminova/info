@@ -749,7 +749,7 @@ export function createExplorerUI(config) {
             + 'distances.' }),
           el('p', { class: 'prose is-credits', text:
             'Imagery: NASA/GSFC/Arizona State University (LROC, LOLA), NASA/JPL/USGS, Solar System Scope (CC BY 4.0). '
-            + 'Stars: HYG v4.1. Galaxies: UNGC, Cosmicflows-3, RC3. Exoplanets: NASA Exoplanet Archive. Milky Way '
+            + 'Stars: HYG v4.1. Galaxies: UNGC, Cosmicflows-3, RC3. Named stars: Wikipedia (CC BY-SA 4.0). Pulsars: ATNF catalogue and McGill magnetar catalogue. Exoplanets: NASA Exoplanet Archive. Milky Way '
             + 'panorama: ESO/S. Brunier.' }),
         ]),
         el('div', {}, [
@@ -844,13 +844,32 @@ export function createExplorerUI(config) {
   // host put every one of four thousand exoplanet systems in a section of its
   // own, and a black hole or a nebula was a needle in that.
   const bySubtype = (labels) => Object.entries(labels).map(([id, label]) => ({ id, label, test: (d) => d.subtype === id }));
+  // The kinds of star worth a list of their own.
+  const STAR_KINDS = [
+    ['Red dwarfs', 'Red dwarf'],
+    ['Sun-like', 'Yellow dwarf', 'Orange dwarf', 'Yellow\u2013white dwarf'],
+    ['Hot stars', 'White star', 'Blue\u2013white star', 'Blue star'],
+    ['Subgiants', 'Red subgiant', 'Orange subgiant', 'Yellow subgiant', 'Yellow\u2013white subgiant', 'White subgiant', 'Blue\u2013white subgiant', 'Blue subgiant'],
+    ['Giants', 'Red giant', 'Orange giant', 'Yellow giant', 'Yellow\u2013white giant', 'White giant', 'Blue\u2013white giant', 'Blue giant'],
+    ['Supergiants', 'Red supergiant', 'Orange supergiant', 'Yellow supergiant', 'Yellow\u2013white supergiant', 'White supergiant', 'Blue\u2013white supergiant', 'Blue supergiant', 'Yellow hypergiant', 'Red hypergiant', 'White hypergiant', 'Blue\u2013white hypergiant', 'Blue hypergiant'],
+    ['Blue variables', 'Luminous blue variable'],
+    ['Wolf\u2013Rayet', 'Wolf\u2013Rayet star'],
+    ['Carbon stars', 'Carbon star'],
+    ['Pulsating', 'Mira variable', 'Cepheid variable', 'RR Lyrae variable'],
+    ['Newborn', 'Newborn star'],
+    ['Novas', 'Nova', 'X-ray binary'],
+    ['White dwarfs', 'White dwarf'],
+    ['Brown dwarfs', 'Brown dwarf'],
+    ['Rogue planets', 'Rogue planet'],
+  ];
   const CATALOG_TABS = [
     { id: 'solar', label: 'Solar system', test: (d) => d.key === 'sun' || d.kind === 'body' || d.kind === 'moon', sections: true },
     {
       id: 'systems', label: 'Star systems', test: (d) => d.kind === 'star' && d.key !== 'sun',
       chips: [
         { id: 'planets', label: 'With planets', test: (d) => d.system?.planets?.length > 0 },
-        { id: 'bright', label: 'Bright stars', test: (d) => d.mag != null },
+        { id: 'bright', label: 'Bright stars', test: (d) => d.mag != null && d.mag < 4 },
+        ...STAR_KINDS.map(([label, ...kinds]) => ({ id: label, label, test: (d) => kinds.includes(d.subtype) })),
         { id: 'invented', label: 'In other galaxies', test: (d) => Boolean(d.system?.generated || d.generated) },
       ],
     },

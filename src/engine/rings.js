@@ -45,6 +45,7 @@ const FRAGMENT = /* glsl */ `
   uniform float uOpticalDepth;
   uniform float uAlbedo;
   uniform float uMultipleScattering;
+  uniform float uRingletKm;   // the widest ringlets not in the texture
 
   varying vec3 vLocal;
 
@@ -80,7 +81,7 @@ const FRAGMENT = /* glsl */ `
    */
   float ringlets(float r, float pixelKm) {
     float modulation = 1.0;
-    float wavelength = 3000.0;
+    float wavelength = uRingletKm;
     float amp = 0.13;
 
     for (int i = 0; i < 7; i++) {
@@ -115,7 +116,7 @@ const FRAGMENT = /* glsl */ `
     float pixelKm = cameraDistance / uPixelsPerRadian / slant;
     opacity = clamp(opacity * ringlets(r, pixelKm), 0.0, 1.0);
     float az = atan(vLocal.z, vLocal.x);
-    float clumps = 0.88 + 0.12 * valueNoise(az * 18.0 + r * 0.00004);
+    float clumps = 0.88 + 0.12 * valueNoise(az * 18.0 + r * 0.12 / uRingletKm);
     opacity *= clumps;
     if (opacity < 0.002) discard;
 
@@ -207,6 +208,7 @@ export function createRings({
   // Set so that the sunlit rings sit at roughly the brightness of Saturn's cloud
   // tops, which is where the spacecraft imagery puts them.
   multipleScattering = 4.2,
+  ringletKm = 3000,
 }) {
   const geometry = new RingGeometry(innerKm, outerKm, platform.ringSegments, 8);
   // RingGeometry is built in the XY plane; rings belong in the equator.
@@ -228,6 +230,7 @@ export function createRings({
       uOpticalDepth: { value: opticalDepth },
       uAlbedo: { value: albedo },
       uMultipleScattering: { value: multipleScattering },
+      uRingletKm: { value: ringletKm },
     },
     vertexShader: VERTEX,
     fragmentShader: FRAGMENT,

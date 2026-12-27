@@ -33,8 +33,17 @@ function classOf(dest) {
 
 const MAX_RESULTS = 60;
 
+/** How long after a pick a further press is still the tail of a double-click. */
+const AFTER_PICK_MS = 600;
+
+/** What the badge says: for a star, which kind of star. */
+const badgeText = (dest, kind) => (dest.key === 'sun' ? 'Yellow dwarf' : dest.kind === 'star' && dest.subtype) || kind.replace('-', ' ');
+
 /** Strip what separates the words of a designation, so only the letters remain. */
 const squash = (s) => s.replace(/[\s-]/g, '');
+
+/** As typed on a keyboard: the catalogues write a true minus sign, and nobody types one. */
+const typed = (s) => s.toLowerCase().replace(/[\u2212\u2013]/g, '-').replace(/\u2019/g, "'");
 
 /** Score a query against a prepared entry. Higher is better; 0 means no match. */
 function score(entry, query, squashedQuery) {
@@ -67,9 +76,14 @@ export function createSearch({ destinations, liveDestinations, resolve, craftSta
   // Prepared once. `squashed` is only stored where it differs, to keep the index
   // from doubling in size for the tens of thousands of entries without spaces.
   const index = destinations.map((dest) => {
-    const lower = dest.name.toLowerCase();
+    const lower = typed(dest.name);
     const squashed = squash(lower);
-    return { dest, lower, squashed: squashed === lower ? null : squashed };
+    const also = dest.aka?.map((name) => {
+      const l = typed(name);
+      const s = squash(l);
+      return { name, lower: l, squashed: s === l ? null : s };
+    });
+    return { dest, lower, squashed: squashed === lower ? null : squashed, also };
   });
 
   const input = el('input', {
@@ -85,6 +99,8 @@ export function createSearch({ destinations, liveDestinations, resolve, craftSta
 
   let rows = [];
   let cursor = 0;
+  let pickedAt = -Infinity;
+  let swallowing = false;
 
   function parsecs(pc) {
     if (pc >= 1e9) return `${(pc / 1e9).toFixed(2)} Gpc`;
@@ -158,13 +174,19 @@ export function createSearch({ destinations, liveDestinations, resolve, craftSta
     const scored = [];
     const squashedQuery = squash(query);
     for (const entry of index) {
-      const value = score(entry, query, squashedQuery);
-      if (value > 0) scored.push({ entry, value });
+      let value = score(entry, query, squashedQuery);
+      // By another of its names, a shade behind anything called that outright.
+      let by = null;
+      for (const other of entry.also ?? []) {
+        const also = score(other, query, squashedQuery) - 5;
+        if (also > value) { value = also; by = other.name; }
+      }
+      if (value > 0) scored.push({ entry, value, by });
     }
     // What the procedural universe has loaded around the camera right now. It
     // comes and goes as you fly, so it is scored from scratch every time.
     for (const dest of liveDestinations?.() ?? []) {
-      const lower = dest.name.toLowerCase();
+      const lower = typed(dest.name);
       const squashed = squash(lower);
       const entry = { dest, lower, squashed: squashed === lower ? null : squashed };
       const value = score(entry, query, squashedQuery);
@@ -178,7 +200,7 @@ export function createSearch({ destinations, liveDestinations, resolve, craftSta
       return;
     }
 
-    for (const { entry } of scored.slice(0, MAX_RESULTS)) {
+    for (const { entry, by } of scored.slice(0, MAX_RESULTS)) {
       const dest = entry.dest;
       const kind = classOf(dest);
       const row = el('li', {
@@ -188,9 +210,9 @@ export function createSearch({ destinations, liveDestinations, resolve, craftSta
       }, [
         el('div', { class: 'r-name' }, [
           el('span', { text: dest.name }),
-          el('span', { class: `badge k-${kind}`, text: kind.replace('-', ' ') }),
+          el('span', { class: `badge k-${kind}`, text: badgeText(dest, kind) }),
         ]),
-        el('div', { class: 'r-meta', text: metaLabel(dest) }),
+        el('div', { class: 'r-meta', text: [by, metaLabel(dest)].filter(Boolean).join('  \u00b7  ') }),
         el('div', { class: 'r-dist', text: distanceLabel(dest) }),
         el('div', { class: 'search-actions' }, [
           el('button', { type: 'button', class: 'btn',
@@ -207,8 +229,9 @@ export function createSearch({ destinations, liveDestinations, resolve, craftSta
       ]);
       row.addEventListener('click', () => commit(dest.key, 'goto'));
       // Moving the mouse moves the keyboard cursor too, so the row the actions
-      // are attached to is always the row under the pointer.
-      row.addEventListener('pointerenter', () => setCursor(rows.indexOf(row)));
+      // are attached to is always the row under the pointer. It must not scroll
+      // the list: that slid a different row under the mouse just before the click.
+      row.addEventListener('pointerenter', () => setCursor(rows.indexOf(row), false));
       rows.push(row);
       append(results, row);
     }
@@ -216,15 +239,16 @@ export function createSearch({ destinations, liveDestinations, resolve, craftSta
     show(results, true);
   }
 
-  function setCursor(next) {
+  function setCursor(next, reveal = true) {
     if (!rows.length) return;
     cursor = Math.max(0, Math.min(next, rows.length - 1));
     rows.forEach((row, i) => css(row, 'is-cursor', i === cursor));
-    rows[cursor].scrollIntoView({ block: 'nearest' });
+    if (reveal) rows[cursor].scrollIntoView({ block: 'nearest' });
   }
 
   function commit(key, action) {
     close();
+    pickedAt = performance.now();
     if (action === 'goto') onPick(key);
     else onAction(key, action);
   }
@@ -241,7 +265,7 @@ export function createSearch({ destinations, liveDestinations, resolve, craftSta
     // The index scan is fast but not free at forty thousand entries, and running
     // it on every keystroke of a fast typist is wasted work.
     clearTimeout(debounce);
-    debounce = setTimeout(() => render(input.value.trim().toLowerCase()), 90);
+    debounce = setTimeout(() => render(typed(input.value.trim())), 90);
   });
 
   input.addEventListener('keydown', (event) => {
@@ -257,12 +281,31 @@ export function createSearch({ destinations, liveDestinations, resolve, craftSta
   });
 
   input.addEventListener('focus', () => {
-    if (input.value.trim()) render(input.value.trim().toLowerCase());
+    if (input.value.trim()) render(typed(input.value.trim()));
   });
 
+  /*
+   * A press meant for the list must never reach the sky behind it.
+   *
+   * The list closes on the first click, so the second of a double-click landed
+   * on whatever star was behind the row and travelled there instead. A press
+   * beside the open list did the same while only meaning to put it away.
+   */
   document.addEventListener('pointerdown', (event) => {
-    if (!root.contains(event.target)) show(results, false);
+    if (root.contains(event.target)) return;
+    const wasOpen = !results.hidden;
+    show(results, false);
+    const justPicked = performance.now() - pickedAt < AFTER_PICK_MS;
+    swallowing = (wasOpen || justPicked) && !event.target.closest?.('button, input, select, a, .panel, .takes-pointer');
+    if (!swallowing) return;
+    event.stopPropagation();
+    input.blur();
   }, true);
+  for (const type of ['click', 'dblclick']) {
+    document.addEventListener(type, (event) => {
+      if (swallowing && !root.contains(event.target)) event.stopPropagation();
+    }, true);
+  }
 
   return {
     root,

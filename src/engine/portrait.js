@@ -141,8 +141,8 @@ const MAKERS = {
     };
   },
 
-  star({ teff, radiusSol, name, map }) {
-    const star = starBody(teff, radiusSol, name);
+  star({ teff, radiusSol, name, map, nature }) {
+    const star = starBody(teff, radiusSol, name, nature);
     map?.().then((texture) => star.setMap(texture ?? null)).catch(() => {});
     return {
       group: star.group,

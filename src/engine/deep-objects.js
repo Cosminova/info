@@ -1119,7 +1119,33 @@ const CLUSTER_DRAWS = 36;
 /** Frames a cluster's stars are kept after it was last drawn. */
 const CLUSTER_KEEP = 900;
 
-export function createDeepObjects(catalogue = {}) {
+/** How near a catalogued pulsar has to be before it is built, km. */
+const NEUTRON_NEAR_KM = 0.02 * PC_KM;
+
+/**
+ * The hand-made neutron stars and every other one on record. There are
+ * thousands and each is a dot until you are on top of it, so a catalogued one
+ * is only a place until the camera comes close.
+ */
+function neutronCatalogue(rows) {
+  const items = new Map(NEUTRON_STARS.map((spec) => [`ns:${spec.key}`, new NeutronStar(spec)]));
+  for (const row of rows) {
+    const same = NEUTRON_STARS.find((s) => Math.abs(s.ra - row.ra) < 0.03 && Math.abs(s.dec - row.dec) < 0.03 && Math.abs(s.periodS / row.p - 1) < 0.1);
+    if (same) {
+      same.aka ??= [row.n, ...(row.a ?? [])].filter((name) => name !== same.name);
+      continue;
+    }
+    const spec = {
+      key: row.n.toLowerCase().replace(/[^a-z0-9+]+/g, '-'), name: row.n, type: row.k, ra: row.ra, dec: row.dec, distPc: row.d, periodS: row.p,
+      aka: row.a, quiet: true,
+    };
+    const key = `ns:${spec.key}`;
+    if (!items.has(key)) items.set(key, { spec, world: deepObjectWorld(spec), radiusKm: NEUTRON_STAR_RADIUS_KM, group: null, body: null });
+  }
+  return items;
+}
+
+export function createDeepObjects(catalogue = {}, pulsars = []) {
   const group = new Group();
   const noise = noiseTexture();
   const sphere = new SphereGeometry(1, 48, 24);
@@ -1133,8 +1159,10 @@ export function createDeepObjects(catalogue = {}) {
   const clusterSpecs = mergeCatalogue(CLUSTERS, catalogue.clusters ?? [], (s) => s.type);
   const nebulae = new Map(nebulaSpecs.map((spec) => [`neb:${spec.key}`, new Nebula(spec, noise, sphere, clusterMaterial)]));
   const clusters = new Map(clusterSpecs.map((spec) => [`cl:${spec.key}`, new Cluster(spec, clusterMaterial)]));
-  const neutronStars = new Map(NEUTRON_STARS.map((spec) => [`ns:${spec.key}`, new NeutronStar(spec)]));
-  for (const item of neutronStars.values()) group.add(item.group);
+  const neutronStars = neutronCatalogue(pulsars);
+  for (const item of neutronStars.values()) if (item.group) group.add(item.group);
+  /** The ones built and close enough to matter. */
+  const neutronNear = new Map();
   const nebulaList = [...nebulae.values()];
   const clusterList = [...clusters.values()];
 
@@ -1189,6 +1217,7 @@ export function createDeepObjects(catalogue = {}) {
     nebulae,
     clusters,
     neutronStars,
+    neutronNear,
     get(key) {
       return nebulae.get(key) ?? clusters.get(key) ?? neutronStars.get(key) ?? null;
     },
@@ -1337,9 +1366,22 @@ export function createDeepObjects(catalogue = {}) {
           cluster.release();
         }
       }
-      for (const star of neutronStars.values()) {
-        place(star.group, star.world);
-        star.update(time, cameraWorld.distanceTo(star.world), cameraQuaternion);
+      for (const [key, item] of neutronStars) {
+        const away = cameraWorld.distanceTo(item.world);
+        const near = away < NEUTRON_NEAR_KM;
+        if (near) neutronNear.set(key, item);
+        else neutronNear.delete(key);
+        const star = item.update ? item : item.body;
+        if (!star) {
+          if (!near) continue;
+          item.body = new NeutronStar(item.spec);
+          group.add(item.body.group);
+        }
+        const drawn = star ?? item.body;
+        if (drawn !== item) drawn.group.visible = near;
+        if (drawn !== item && !near) continue;
+        place(drawn.group, drawn.world);
+        drawn.update(time, away, cameraQuaternion);
       }
     },
   };

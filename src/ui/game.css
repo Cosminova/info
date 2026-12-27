@@ -64,6 +64,8 @@ body { font-stretch: 100%; }
 }
 html:not(.is-touch) .topbar > .btn.is-icon { display: none; }
 .search { margin-left: calc(14px * var(--ui-scale)); }
+/* The strip between the field and its list belongs to the search, not the sky. */
+.search:has(.search-results:not([hidden]))::after { content: ''; position: absolute; top: 100%; left: 0; width: 100%; height: var(--sp-2); }
 .search-input {
   height: calc(38px * var(--ui-scale));
   padding: 0 calc(16px * var(--ui-scale));

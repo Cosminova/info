@@ -3,6 +3,7 @@ import { BlackHole } from './black-hole.js';
 import { hashName, rng as seeded } from './classify.js';
 import { NeutronStar } from './deep-objects.js';
 import { Star } from './star.js';
+import { starClass } from './star-class.js';
 import { starLook, starTint, surfaceBrightness } from './stellar.js';
 import { AU_KM, SOLAR_RADIUS_KM } from './units.js';
 
@@ -15,12 +16,12 @@ import { AU_KM, SOLAR_RADIUS_KM } from './units.js';
 export const NEUTRON_STAR_KM = 12;
 const DAY = 86400;
 
-export function starBody(teff, radiusSol, seedName) {
+export function starBody(teff, radiusSol, seedName, nature) {
   const star = new Star({
     radiusKm: radiusSol * SOLAR_RADIUS_KM,
-    colour: starTint(teff),
+    colour: starTint(teff, nature),
     intensity: 0.95 * surfaceBrightness(teff),
-    look: starLook(teff, radiusSol, hashName(seedName)),
+    look: starLook(teff, radiusSol, hashName(seedName), nature, seedName),
   });
   star.kind = 'star';
   return star;
@@ -59,10 +60,10 @@ function holeBody(seedName, massSol, feeding, look) {
   return { kind: 'black-hole', radius: hole.rs, group: new Group(), spec: hole.spec, hole, update() {} };
 }
 
-export function bodyFor({ cls, teff, radiusSol, massSol, close, look }, seedName) {
+export function bodyFor({ cls, teff, radiusSol, massSol, close, look, nature }, seedName) {
   if (cls === 'black-hole') return holeBody(seedName, massSol, close, look);
   if (cls === 'neutron-star') return neutronBody(seedName, massSol);
-  return starBody(teff, radiusSol, seedName);
+  return starBody(teff, radiusSol, seedName, nature);
 }
 
 /** The name of what one of a system's suns is, for people. */
@@ -71,7 +72,7 @@ export function describeSun({ cls, whiteDwarf, teff, radiusSol, massSol }) {
   if (cls === 'black-hole') return `Black hole, ${mass}`;
   if (cls === 'neutron-star') return `Neutron star, ${mass}`;
   if (whiteDwarf || cls === 'white-dwarf') return 'White dwarf';
-  return `${Math.round(teff).toLocaleString('en-US')} K star, ${radiusSol.toFixed(2)} \u00d7 the Sun\u2019s size`;
+  return `${starClass({ teff, radiusSol, massSol })}, ${Math.round(teff).toLocaleString('en-US')} K, ${radiusSol.toFixed(2)} \u00d7 the Sun\u2019s size`;
 }
 
 /**

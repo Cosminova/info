@@ -241,6 +241,7 @@ function hostPosition(system) {
 }
 
 function ringedWorld(spec, name) {
+  if (spec.ringSet) return true;
   if (spec.rings === false) return false;
   const roll = hashAngle(`${name}:rings`);
   return (spec.banding && spec.aAu > 0.6 && roll < Math.PI * 1.1)
@@ -296,7 +297,7 @@ export class ExoSystem {
     // a Sun's, and lighting the planets as if every host were the Sun blows
     // every close orbit to white.
     this.luminositySol = system.luminositySol ?? ((system.radiusSol || 1) ** 2) * ((teff / 5772) ** 4);
-    this.star = bodyFor({ cls: system.starClass, teff, radiusSol: system.radiusSol || 1, massSol: system.massSol || 1, close: true, look: system.holeLook }, system.host ?? '');
+    this.star = bodyFor({ cls: system.starClass, teff, radiusSol: system.radiusSol || 1, massSol: system.massSol || 1, close: true, look: system.holeLook, nature: system.nature }, system.host ?? '');
     this.star.group.name = this.key;
     this.companion = companionFor(system, teff);
     if(this.companion){
@@ -775,6 +776,7 @@ const PORTRAITS = {
  * dark, from as narrow as Uranus's to wider than Saturn's.
  */
 function ringSystemFor(spec, seed) {
+  if (spec.ringSet) return knownRings(spec, seed);
   let s = seed >>> 0 || 1;
   const random = () => ((s = Math.imul(s ^ (s >>> 15), 0x2c1b3c6d) + 0x9e3779b9 >>> 0) / 4294967296);
   const tint = [
@@ -817,6 +819,51 @@ function ringSystemFor(spec, seed) {
     albedo: tint[0] > 200 ? 0.6 : 0.3,
   });
   return { ...rings, texture, innerKm, outerKm };
+}
+
+/** A ring system whose size is known: so many rings, out to so far, with a gap a moon keeps. */
+function knownRings(spec, seed) {
+  const { innerKm, outerKm, count, gapKm, gapWidthKm } = spec.ringSet;
+  const random = seeded(seed);
+  const width = 4096;
+  const data = new Uint8Array(width * 4);
+  // Each ring its own width, thickness and shade: dusty brown, some with ice.
+  const edges = Array.from({ length: count }, () => 0.35 + random() ** 2 * 1.9);
+  const total = edges.reduce((a, b) => a + b, 0);
+  let at = 0;
+  const rings = edges.map((w, k) => {
+    const from = at / total;
+    at += w;
+    const ice = random() ** 2;
+    return {
+      from, to: at / total, gap: 0.04 + random() * 0.16,
+      density: (0.18 + 0.82 * random() ** 0.8) * (k < 4 ? 0.35 + 0.15 * k : 1),
+      tint: [196 + 48 * ice, 152 + 82 * ice, 112 + 108 * ice],
+      grain: 3 + random() * 14, phase: random() * 6.28,
+    };
+  });
+  for (let i = 0; i < width; i++) {
+    const t = i / (width - 1);
+    const ring = rings.find((r) => t <= r.to) ?? rings[rings.length - 1];
+    const u = (t - ring.from) / (ring.to - ring.from);
+    let density = ring.density * Math.min(u / 0.05, 1) * Math.min(Math.max((1 - ring.gap - u) / 0.05, 0.03), 1);
+    density *= 0.82 + 0.18 * Math.sin(u * ring.grain * 6.28 + ring.phase);
+    const km = innerKm + t * (outerKm - innerKm);
+    if (gapKm) density *= Math.min(Math.max((Math.abs(km - gapKm) - gapWidthKm / 2) / 4e5, 0), 1);
+    density *= Math.min(t / 0.03, 1) * Math.min((1 - t) / 0.03, 1);
+    const shade = 0.85 + 0.15 * Math.sin(t * 160 + ring.phase);
+    for (let c = 0; c < 3; c++) data[i * 4 + c] = ring.tint[c] * shade;
+    data[i * 4 + 3] = Math.max(0, Math.min(1, density)) * 255;
+  }
+  const texture = new DataTexture(data, width, 1, RGBAFormat);
+  texture.colorSpace = SRGBColorSpace;
+  texture.magFilter = LinearFilter;
+  texture.minFilter = LinearFilter;
+  texture.needsUpdate = true;
+  const drawn = createRings({
+    innerKm, outerKm, planetRadiusKm: spec.radiusKm, texture, opticalDepth: 2.2, albedo: 0.55, ringletKm: (outerKm - innerKm) / 25,
+  });
+  return { ...drawn, texture, innerKm, outerKm };
 }
 
 function hashAngle(name) {

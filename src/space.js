@@ -59,13 +59,15 @@ import { ExoSystem, exoKey, teffToBv } from './engine/exo-system.js';
 import { inventBlackHoleSystems, inventGalaxySystems } from './engine/generated.js';
 import { BlackHole, BLACK_HOLES, BLACK_HOLE_LAYER } from './engine/black-hole.js';
 import { GARGANTUA_SYSTEM } from './engine/gargantua.js';
+import { notableSystem, planetsOutside, starFigures } from './engine/notable.js';
 import {
-  createDeepObjects, CLUSTER_LABELS, NEBULA_LABELS, NEUTRON_LABELS, NEUTRON_STARS,
+  createDeepObjects, CLUSTER_LABELS, NEBULA_LABELS, NEUTRON_LABELS,
   NEUTRON_STAR_RADIUS_KM, SKY,
 } from './engine/deep-objects.js';
 import { SkyTint } from './engine/sky-tint.js';
 import { createOrbitLines } from './engine/orbit-lines.js';
 import { buildColorLookup, colorIndexToLinearRgb } from './color.js';
+import { starClass } from './engine/star-class.js';
 import { describeStar, spectralTemperature, starLook, starTint, surfaceBrightness, SOLAR_TEFF } from './engine/stellar.js';
 import { hashName } from './engine/classify.js';
 import { createDitherPass } from './dither.js';
@@ -475,7 +477,7 @@ function pairOf(key) {
 function localOf(key) {
   return exoSystem?.localOf(key) ?? pairOf(key)?.localOf(key) ?? null;
 }
-const deepObjects = createDeepObjects(data.deepSky);
+const deepObjects = createDeepObjects(data.deepSky, data.notable?.neutron);
 
 /**
  * The sky's own glow from where the camera is: inside a nebula or a cluster,
@@ -753,6 +755,56 @@ for (const system of data.exoplanets.systems) {
 }
 
 /*
+ * Every star with a name of its own. One the catalogues above already have
+ * gains its measured size, its kind and its other names; the rest, which are
+ * too faint or too far for either, are added as systems.
+ */
+{
+  const byIndex = new Map(destinations.filter((d) => d.catalogIndex != null).map((d) => [d.catalogIndex, d]));
+  const named = new Map(data.starNames.map((entry) => [entry.i, entry]));
+  const holes = BLACK_HOLES.filter((spec) => spec.ra && spec.distPc < 1e5);
+  for (const row of data.notable?.stars ?? []) {
+    // The star of a black hole that is here already.
+    const hole = holes.find((s) => Math.abs(s.ra - row.ra) < 0.03 && Math.abs(s.dec - row.dec) < 0.03);
+    if (hole) {
+      hole.aka = [...(hole.aka ?? []), row.n, ...(row.a ?? [])].filter((name) => name !== hole.name);
+      continue;
+    }
+    const about = { subtype: row.k, detail: row.k, spect: row.s, estimated: Boolean(row.x) };
+    const entry = named.get(row.i);
+    const own = [row.n, ...(row.a ?? []), entry?.n, entry?.d];
+    const known = (row.h && destByKey.get(`star:${row.h}`)) || byIndex.get(row.i);
+    if (known) {
+      known.aka = [...new Set(own)].filter((name) => name && name !== known.name);
+      for (const [key, value] of Object.entries(about)) known[key] ??= value;
+      if (known.catalogIndex != null) known.figures = starFigures(row);
+      continue;
+    }
+    const inField = entry?.dist > 0;
+    const dest = addDestination({
+      key: `star:${row.n}`, name: row.n, kind: 'star', group: 'Stars', distPc: inField ? entry.dist : row.d, mag: entry?.mag ?? row.v, ...about,
+      ...(inField ? { catalogIndex: row.i, lum: entry.lum, figures: starFigures(row) } : { system: notableSystem(row) }),
+    });
+    dest.aka = [...new Set(own)].filter((name) => name && name !== dest.name);
+    if (inField) byIndex.set(row.i, dest);
+    for (const planet of (dest.system?.planets ?? []).flatMap((p) => [p, ...(p.moons ?? [])])) {
+      addDestination({
+        key: exoKey(planet.name), name: planet.name, kind: 'exo-planet', group: row.n, system: dest.system, planetName: planet.name, distPc: row.d,
+      });
+    }
+  }
+  // And the rest of the stars with a letter or a number in a constellation.
+  for (const entry of data.starNames) {
+    const name = entry.n || entry.d;
+    if (!name || !(entry.dist > 0) || byIndex.has(entry.i)) continue;
+    addDestination({
+      key: `star:${name}`, name, kind: 'star', group: 'Stars', catalogIndex: entry.i, distPc: entry.dist, spect: entry.spect, mag: entry.mag, lum: entry.lum,
+      aka: entry.n && entry.d ? [entry.d] : undefined,
+    });
+  }
+}
+
+/*
  * The stars of a double, told about each other.
  *
  * The archive keys a planet to the star it actually orbits, which is the right
@@ -846,6 +898,7 @@ for (const spec of BLACK_HOLES) {
     group: 'Black holes',
     spec,
     distPc: spec.distPc,
+    aka: spec.aka,
   });
 }
 // Every nebula and cluster in the catalogues, the hand-made ones named on the
@@ -864,10 +917,11 @@ for (const [key, { spec }] of deepObjects.clusters) {
     quiet: !spec.curated,
   });
 }
-for (const spec of NEUTRON_STARS) {
+for (const { spec } of deepObjects.neutronStars.values()) {
   addDestination({
     key: `ns:${spec.key}`, name: spec.name, kind: 'neutron-star', group: 'Neutron stars', spec,
     subtype: spec.type, detail: NEUTRON_LABELS[spec.type], distPc: spec.distPc,
+    aka: spec.aka, quiet: spec.quiet,
   });
 }
 
@@ -900,6 +954,24 @@ for (const system of holeSystems) {
   registerInventedSystem(system, system.holeName);
 }
 
+/** Says what kind of star it is, "Red dwarf" or "Blue supergiant", wherever nobody has already. */
+function nameStarKind(dest) {
+  if (dest.kind !== 'star' || dest.key === 'sun') return;
+  const own = dest.figures ?? dest.system;
+  const derived = describeStar({
+    lum: dest.lum,
+    spect: dest.spect,
+    colorIndex: dest.catalogIndex === undefined ? undefined : data.catalog.colorIndex[dest.catalogIndex],
+  });
+  dest.subtype ??= starClass({
+    spect: dest.spect, cls: dest.system?.starClass, massSol: own?.massSol,
+    teff: own?.teff ?? derived.teff,
+    radiusSol: own?.radiusSol || (dest.lum > 0 ? derived.radiusSol : undefined),
+  });
+  dest.detail ??= dest.subtype;
+}
+for (const dest of destinations) nameStarKind(dest);
+
 destinations.sort((a, b) => a.name.localeCompare(b.name));
 
 /** The shortcut row in the navigation panel. */
@@ -919,8 +991,9 @@ const quickTargets = [SUN, ...BODIES.filter((b) => MAJOR.has(b.key))].map((spec)
  */
 function starProfile(dest) {
   if (dest._profile) return dest._profile;
-  const teff = dest.system?.teff ?? spectralTemperature(dest.spect) ?? SOLAR_TEFF;
-  const measured = dest.system?.radiusSol;
+  const own = dest.figures ?? dest.system;
+  const teff = own?.teff ?? spectralTemperature(dest.spect) ?? SOLAR_TEFF;
+  const measured = own?.radiusSol;
   const derived = describeStar({
     lum: dest.lum,
     spect: dest.spect,
@@ -931,8 +1004,8 @@ function starProfile(dest) {
     teff,
     radiusSol,
     luminositySol: measured ? measured ** 2 * (teff / SOLAR_TEFF) ** 4 : derived.luminositySol,
-    measured: Boolean(measured),
-    radiusKm: Math.max(radiusSol, 0.02) * SOLAR_RADIUS_KM,
+    measured: Boolean(measured) && !dest.estimated,
+    radiusKm: Math.max(radiusSol, dest.figures || dest.estimated != null ? 0.005 : 0.02) * SOLAR_RADIUS_KM,
     // The same photometric path the star field uses, so the star you arrive at
     // is the colour of the point you were looking at from a thousand parsecs —
     // but pushed well past its true chromaticity on purpose, and the reason is
@@ -941,14 +1014,14 @@ function starProfile(dest) {
     // curve compresses the brightest channel hardest, so the disc converges on
     // cream exactly as it gets big enough to look at. Saturating first is what
     // survives that. Measured, not guessed: see scripts/_star-tune.mjs.
-    colour: starTint(teff),
+    colour: starTint(teff, own?.nature),
     // And kept below the clipping point, for the same reason. A disc sitting
     // over it is tone mapped towards white whatever colour it was given, so a
     // red supergiant has to be allowed to be dimmer than the sun — which is
     // also true of it: surface brightness goes with temperature, and this one
     // is 3600 K against the sun's 5772.
     intensity: 0.95 * surfaceBrightness(teff),
-    look: starLook(teff, radiusSol, hashName(dest.key ?? dest.name ?? '')),
+    look: starLook(teff, radiusSol, hashName(dest.key ?? dest.name ?? ''), own?.nature, dest.name),
   };
   return dest._profile;
 }
@@ -977,7 +1050,7 @@ function resolveWorld(key) {
   if (exoSystem) {
     const companion=exoSystem.get(key);
     if (companion?.star) {
-      return { key, name: companion.spec.name, position: companion.position, radius: companion.spec.radiusKm, kind: companion.star.kind ?? 'star', spec: companion.spec };
+      return { key, name: companion.spec.name, position: companion.position, radius: companion.spec.radiusKm, kind: companion.star.kind ?? 'star', spec: companion.spec, starKind: kindOfPartner(companion, companion.star.radius) };
     }
     if (key === exoSystem.key) {
       return { key, name: exoSystem.system.host, position: exoSystem.position, radius: exoSystem.star.radius, kind: exoSystem.star.kind ?? 'star', spec: exoSystem.star.spec, dest: destByKey.get(key) };
@@ -1001,7 +1074,7 @@ function resolveWorld(key) {
   }
   const pair = pairOf(key);
   if (pair && key === pair.partnerKey) {
-    return { key, name: pair.name, position: pair.world, radius: pair.radius, kind: pair.kind, spec: pair.spec() };
+    return { key, name: pair.name, position: pair.world, radius: pair.radius, kind: pair.kind, spec: pair.spec(), starKind: kindOfPartner(pair, pair.radius) };
   }
   if (pair && key === pair.baryKey) {
     return { key, name: 'Barycenter', position: pair.home, radius: pair.sepKm * BARY_FRAME, kind: 'barycenter', spec: { key, name: 'Barycenter', reachKm: pair.sepKm } };
@@ -1246,6 +1319,16 @@ function onCone(axis, angleRad, toward, out) {
  * line to it that it clears the target's limb and sits beside it in frame.
  */
 function arrivalDirection(resolved, distanceRadii, out) {
+  const lightAt = resolved.spec?.ringSet && lightSourceFor(resolved);
+  const ringed = lightAt && exoSystem?.planets.find((item) => item.spec.key === resolved.key);
+  if (ringed) {
+    // Over the lit face of the rings, which are the thing to see.
+    const sunward = tmpArrivalB.subVectors(lightAt, resolved.position).normalize();
+    const pole = out.set(0, 1, 0).applyQuaternion(ringed.planet.spin.quaternion);
+    if (pole.dot(sunward) < 0) pole.negate();
+    const across = tmpArrivalA.crossVectors(pole, sunward).normalize();
+    return pole.multiplyScalar(0.42).addScaledVector(across, 0.8).addScaledVector(sunward, 0.35).normalize();
+  }
   // In a visited system, from each body's exact offset from its star: far
   // from home the absolute positions are too coarse to say which way a moon's
   // planet lies, and arriving on the wrong side left it a black disc.
@@ -1337,7 +1420,7 @@ function selectTarget(key, { fly = false, duration = 3200, mode = null, onArrive
       : resolved.kind === 'craft' ? 5
       : giantMoon
         ? clamp(resolved.spec.orbitKm / (parentSpec.radiusKm * 0.42), 14, 32)
-        : 3.4;
+        : resolved.spec?.viewRadii ?? 3.4;
     let arriveFrom = null;
     if (resolved.kind === 'galaxy' && resolved.normal) {
       // Straight down the face of the billboard, with no artistic tilt.
@@ -1639,6 +1722,18 @@ function satellitesOf(key) {
  */
 const SUN_NOTES = { 'black-hole': 'companion black hole', 'neutron-star': 'companion neutron star' };
 
+/** The kind of star a companion is. It has no record of its own, only what its system says of it. */
+function kindOfPartner({ teff, massSol, whiteDwarf }, radiusKm) {
+  if (whiteDwarf) return 'White dwarf';
+  return teff > 0 ? starClass({ teff, massSol, radiusSol: radiusKm / SOLAR_RADIUS_KM }) : undefined;
+}
+
+function partnerNote(partner, kind, radiusKm) {
+  if (SUN_NOTES[kind]) return SUN_NOTES[kind];
+  const which = kindOfPartner(partner, radiusKm);
+  return which ? `companion star \u00b7 ${which.toLowerCase()}` : 'companion star';
+}
+
 function membersOf(key) {
   const dest = destByKey.get(key);
 
@@ -1661,7 +1756,7 @@ function membersOf(key) {
     const liveNames=[exoSystem.companion?.name,exoSystem.companion?.twin?.name];
     const companions = companionsOf(dest).filter(c=>!liveNames.includes(c.name));
     for (const c of [exoSystem?.companion, exoSystem?.companion?.twin]) {
-      if (c && !companions.some(row => row.key === c.key)) companions.push({key:c.key,name:c.name ?? c.star?.group.name ?? 'Companion star',radiusKm:c.star.radius,note:SUN_NOTES[c.star.kind] ?? 'companion star'});
+      if (c && !companions.some(row => row.key === c.key)) companions.push({key:c.key,name:c.name ?? c.star?.group.name ?? 'Companion star',radiusKm:c.star.radius,note:partnerNote(c, c.star.kind, c.star.radius)});
     }
     const middle = exoSystem.barycentres().filter((p) => p.stars.length)
       .map((p) => ({ key: p.key, name: p.name, note: `what the ${p.stars.length === 2 ? 'two' : 'three'} circle` }));
@@ -1705,7 +1800,7 @@ function membersOf(key) {
     const pair = pairOf(key);
     return [
       ...(pair ? [
-        { key: pair.partnerKey, name: pair.name, radiusKm: pair.radius, note: SUN_NOTES[pair.kind] ?? 'companion star' },
+        { key: pair.partnerKey, name: pair.name, radiusKm: pair.radius, note: partnerNote(pair, pair.kind, pair.radius) },
         { key: pair.baryKey, name: 'Barycenter', note: 'what the two circle' },
       ] : []),
       ...hostsIn((system) => system.hole === dest.spec.key),
@@ -1721,7 +1816,7 @@ function companionsOf(dest) {
     return {
       key,
       name: other?.name ?? key,
-      note: 'companion star',
+      note: other?.subtype ? `companion star \u00b7 ${other.subtype.toLowerCase()}` : 'companion star',
       radiusKm: (other?.system?.radiusSol ?? 1) * SOLAR_RADIUS_KM,
     };
   });
@@ -3044,12 +3139,8 @@ function forEachBody(visit) {
   }
   for (const [key, hole] of blackHoles) consider(key, hole.world, hole.rs);
   for (const pair of holePairs) if (pair.star) consider(pair.partnerKey, pair.world, pair.radius);
-  for (const dest of neutronStars) {
-    const item = deepObjects.get(dest.key);
-    consider(dest.key, item?.world, item?.radiusKm ?? 12);
-  }
+  for (const [key, item] of deepObjects.neutronNear) consider(key, item.world, item.radiusKm);
 }
-const neutronStars = destinations.filter((dest) => dest.kind === 'neutron-star');
 
 /**
  * What the camera is nearest to: `{ key }`, or `{ star }` for a point of light
@@ -3172,6 +3263,7 @@ function addLive(entry) {
   const existing = destByKey.get(entry.key);
   if (existing) return existing;
   addDestination(entry);
+  nameStarKind(entry);
   liveDests.push(entry);
   return entry;
 }
@@ -3269,6 +3361,10 @@ function registerStar(c) {
     if (named) {
       if (!named.system) {
         named.system = inventForCatalogStar(named.key, { name: named.name, absMag: c.absMag, world: c.world, bv: c.bv });
+        if (named.figures) {
+          Object.assign(named.system, named.figures);
+          named.system.planets = planetsOutside(named.system.planets, named.figures.radiusSol);
+        }
         named._profile = null;
         for (const planet of named.system.planets) {
           addLive({ key: exoKey(planet.name), name: planet.name, kind: 'exo-planet', group: named.name, system: named.system, planetName: planet.name });
@@ -4004,7 +4100,7 @@ function collectLabelItems() {
     if (dest.quiet && !selected) {
       // Named once you are among them: a nebula you are inside, a cluster
       // next door, the galaxy you have just flown up to.
-      if (dest.kind === 'galaxy' || !shown.galaxies) continue;
+      if (dest.kind === 'galaxy' || dest.kind === 'neutron-star' || !shown.galaxies) continue;
       const resolved = resolveWorld(dest.key);
       if (!resolved || resolved.position.distanceTo(controls.worldPosition) > resolved.radius * 40) continue;
       pushLabel({ key: dest.key, name: dest.name, position: resolved.position, radius: resolved.radius });

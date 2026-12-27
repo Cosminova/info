@@ -35,10 +35,10 @@ export function createLooks({
     return new Color(0.5 + (0.5 * r) / peak, 0.5 + (0.5 * g) / peak, 0.5 + (0.5 * b) / peak);
   };
 
-  const sunLook = ({ cls, teff, radiusSol, massSol, name, spec }) => {
+  const sunLook = ({ cls, teff, radiusSol, massSol, name, spec, nature }) => {
     if (cls === 'black-hole') return { kind: 'hole', spec: spec ?? { key: name, name, massSol, spin: 0.6, brightness: 0.8 } };
     if (cls === 'neutron-star') return { kind: 'neutron', spec: spec ?? { key: name, name, type: 'pulsar', periodS: 0.4, massSol, ra: 0, dec: 0, distPc: 0 } };
-    return { kind: 'star', teff, radiusSol, name };
+    return { kind: 'star', teff, radiusSol, name, nature };
   };
 
   const SUN_PART = { 'black-hole': 'dark', 'neutron-star': 'neutron' };
@@ -89,7 +89,7 @@ export function createLooks({
     if (dest?.kind === 'nebula' || dest?.kind === 'cluster') return { kind: 'cloud', item: deepObjects.copyOf(key) };
     if (dest?.kind === 'star') {
       const { teff, radiusSol } = starProfile(dest);
-      return sunLook({ cls: dest.system?.starClass, teff, radiusSol, massSol: dest.system?.massSol ?? 1, name: dest.name });
+      return sunLook({ cls: dest.system?.starClass, nature: dest.system?.nature ?? dest.figures?.nature, teff, radiusSol, massSol: dest.system?.massSol ?? 1, name: dest.name });
     }
     if (dest?.kind === 'exo-planet') {
       const made = previewSpec(dest.system, key);

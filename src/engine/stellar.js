@@ -1,4 +1,5 @@
 import { colorIndexToLinearRgb } from '../color.js';
+import { coolLook } from './cool-worlds.js';
 
 /**
  * How big a star is, and what colour, worked out from the catalogue.
@@ -171,6 +172,9 @@ export function describeStar({ lum, spect, colorIndex }) {
  * the coolest is drawn bright enough that its hot gas nears white.
  */
 export function surfaceBrightness(teff) {
+  // Below the last of the stars the glow itself dies away: a brown dwarf is a
+  // dull coal, and the coldest hardly show.
+  if (teff < 2300) return 0.3 + 0.2 * (teff / 2300) ** 1.4;
   return Math.max(0.42, Math.min(1.3, (teff / SOLAR_TEFF) ** 1.2));
 }
 
@@ -183,11 +187,23 @@ export function surfaceBrightness(teff) {
  * orange-red that a red dwarf is drawn as everywhere from SpaceEngine to
  * every textbook figure. Measured with scripts/_star-faces.mjs.
  */
-export function starTint(teff) {
+export function starTint(teff, nature) {
+  if (teff < 2300) return brownTint(teff);
   const bv = Math.max(-0.33, Math.min(2.0, 5601 / teff - 0.47));
   const cool = Math.min(1, Math.max(0, (4600 - teff) / 1800));
   const hot = Math.min(1, Math.max(0, (teff - 8000) / 8000));
-  return colorIndexToLinearRgb(bv, 2.2 + 1.3 * cool + 0.6 * hot);
+  const tint = colorIndexToLinearRgb(bv, 2.2 + 1.3 * cool + 0.6 * hot);
+  // Soot in a carbon star's air takes out its blue and most of its green.
+  return nature === 'Carbon star' ? [tint[0] * 1.15, tint[1] * 0.5, tint[2] * 0.22] : tint;
+}
+
+/** Past red: sodium swallows a brown dwarf's green, which leaves it magenta. */
+function brownTint(teff) {
+  const stops = [[250, [0.55, 0.3, 0.5]], [700, [0.95, 0.3, 0.55]], [1300, [1.35, 0.36, 0.42]], [2300, [1.7, 0.55, 0.24]]];
+  const at = Math.max(stops[0][0], teff);
+  const i = Math.max(1, stops.findIndex(([t]) => at <= t));
+  const [[ta, a], [tb, b]] = [stops[i - 1], stops[i]];
+  return a.map((v, k) => v + ((b[k] - v) * (at - ta)) / (tb - ta));
 }
 
 /**
@@ -209,7 +225,30 @@ export function starTint(teff) {
  * @param {number} radiusSol
  * @param {number} [seed] per-star variety in spot pattern
  */
-export function starLook(teff, radiusSol = 1, seed = 0) {
+export function starLook(teff, radiusSol = 1, seed = 0, nature = null, name = '') {
+  const plain = plainLook(teff, radiusSol, seed);
+  if (teff < 2300) {
+    // No longer hot enough to boil, and with a face of its own instead.
+    const rogue = nature === 'Rogue planet';
+    return {
+      ...plain, spots: 0, limb: [0.5, 0.22], lumpy: 0, shell: 0, glow: rogue ? 0.03 : 0.1, white: 0, flames: 0,
+      cool: coolLook(name || String(seed), teff, radiusSol, rogue),
+    };
+  }
+  return { ...plain, ...NATURES[nature]?.(plain) };
+}
+
+/** What sets some kinds of star apart beyond how hot and how large they are. */
+const NATURES = {
+  // Blowing itself away: a dense wind that glows further out than the star.
+  'Wolf\u2013Rayet star': () => ({ glow: 3.6, flames: 0.5, granContrast: 0.34, granScale: 5, lumpy: 0.012 }),
+  'Luminous blue variable': (look) => ({ glow: 3, shell: 1, lumpy: Math.max(look.lumpy, 0.02) }),
+  'Carbon star': (look) => ({ shell: 1, glow: look.glow * 1.3, white: 0 }),
+  'Mira variable': (look) => ({ shell: Math.max(look.shell, 0.8) }),
+  'Newborn star': (look) => ({ spots: Math.max(look.spots, 0.55), flames: 1.5, glow: 1.6 }),
+};
+
+function plainLook(teff, radiusSol = 1, seed = 0) {
   const t = Math.max(2200, Math.min(teff, 50000));
   const gravity = Math.log10(Math.max(radiusSol, 0.05));
   const convective = 1 - Math.min(1, Math.max(0, (t - 6800) / 2200));

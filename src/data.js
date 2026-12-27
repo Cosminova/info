@@ -70,7 +70,7 @@ function pickPanoramaTier(maxTextureSize, tiers) {
  * skipping them takes a megabyte off the first frame.
  */
 export async function loadSpaceData({ maxTextureSize = 4096 } = {}) {
-  const [catalog, milkyWayMeta, galaxies, exoplanets, starNames, deepSky] = await Promise.all([
+  const [catalog, milkyWayMeta, galaxies, exoplanets, starNames, deepSky, notable] = await Promise.all([
     loadStarCatalog(),
     fetchJson('textures/milkyway.meta.json'),
     fetchJson('data/galaxies.json'),
@@ -79,9 +79,11 @@ export async function loadSpaceData({ maxTextureSize = 4096 } = {}) {
     // Clusters and nebulae from the published catalogues; the scene still has
     // its own hand-made ones if this is missing.
     fetchJson('data/deep-sky.json').catch(() => ({ clusters: [], nebulae: [] })),
+    // Stars with names of their own, and the pulsars and magnetars.
+    fetchJson('data/notable.json').catch(() => ({ stars: [], neutron: [] })),
   ]);
   const milkyWayTexture = await loadTexture(pickPanoramaTier(maxTextureSize, milkyWayMeta.tiers));
-  return { catalog, milkyWayTexture, milkyWayMeta, galaxies, exoplanets, starNames, deepSky };
+  return { catalog, milkyWayTexture, milkyWayMeta, galaxies, exoplanets, starNames, deepSky, notable };
 }
 
 export async function loadSkyData({ maxTextureSize = 4096, onProgress = () => {} } = {}) {

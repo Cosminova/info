@@ -9,6 +9,7 @@ import {
   SphereGeometry,
   Vector2,
   Vector3,
+  Vector4,
 } from 'three';
 import { TERRAIN_GLSL } from './terrain-glsl.js';
 
@@ -68,11 +69,79 @@ const SURFACE_FRAGMENT = /* glsl */ `
   uniform float uSeed;
   uniform float uLumpy;
   uniform float uWhite;
+  uniform float uBands;
 
   varying vec3 vDir;
   varying float vLift;
 
   ${TERRAIN_GLSL}
+
+  uniform float uBelt[6];     // belts, warp, cell size, cover, streak, contrast
+  uniform vec3 uDeck;
+  uniform vec3 uHot;
+  uniform vec3 uTop;
+  uniform vec3 uAurora;
+  uniform vec3 uPole;
+  uniform vec4 uStorms[4];
+  uniform float uIce;
+
+  /** A brown dwarf or a rogue planet; see cool-worlds.js. */
+  vec3 coolFace(vec3 dir, float fine) {
+    float t = uTime * 0.0025;
+    vec3 d = dir;
+    float eye = 0.0;
+    // Storms wind the cloud round themselves.
+    for (int k = 0; k < 4; k++) {
+      float size = abs(uStorms[k].w);
+      if (size <= 0.0) continue;
+      vec3 o = uStorms[k].xyz;
+      vec3 off = (dir - o) * vec3(1.0, 1.8, 1.0);
+      float a = length(off) / size;
+      float grip = exp(-a * a * 1.4);
+      float turn = grip * 4.2 * sign(o.y + 1e-3);
+      d = normalize(d * cos(turn) + cross(o, d) * sin(turn) + o * dot(o, d) * (1.0 - cos(turn)));
+      eye += sign(uStorms[k].w) * (exp(-pow((a - 0.62) * 3.2, 2.0)) * 0.55 + exp(-a * a * 5.0) * 0.8);
+    }
+    vec4 wide = fbmd(vec3(d.x, d.y * 2.2, d.z) * 1.8 + vec3(uSeed, t, -uSeed), 4, 2.1, 0.5);
+    float lat = d.y + wide.y * uBelt[1];
+    vec3 q = vec3(d.x, d.y * uBelt[4], d.z) * uBelt[2] + wide.yzw * 0.45 + vec3(t * 3.0, uSeed, -uSeed);
+    vec4 cell = fbmd(q, 5, 2.1, 0.55);
+    float detail = fbmd(q * 4.3 + cell.yzw * 0.35, 4, 2.1, 0.56).x * fine;
+    if (uIce > 0.5) {
+      // No air left to speak of: frozen gases, cracked, warm along the cracks.
+      vec4 plate = fbmd(dir * 1.7 + uSeed, 3, 2.1, 0.45);
+      vec4 plate2 = fbmd(dir * 5.5 - uSeed, 2, 2.1, 0.45);
+      float crack = max(1.0 - smoothstep(0.0, 0.022, abs(plate.x)), 0.6 - smoothstep(0.0, 0.03, abs(plate2.x)));
+      vec4 frost = fbmd(dir * 3.1 - uSeed * 2.0, 6, 2.1, 0.6);
+      float relief = clamp(0.8 + dot(frost.yzw, normalize(vec3(0.5, 0.6, 0.3))) * 0.09, 0.35, 1.4);
+      vec3 ice = mix(uDeck * 3.0, uTop * 1.15, smoothstep(-0.45, 0.4, frost.x)) * relief * 0.8;
+      return ice * (1.0 - 0.6 * max(crack, 0.0)) + vec3(0.9, 0.22, 0.05) * max(crack, 0.0) * smoothstep(-0.05, 0.4, wide.x) * 0.7;
+    }
+    float belts = sin(lat * uBelt[0] + wide.x * 1.8 + uSeed) * 0.6 + sin(lat * uBelt[0] * 2.7 + wide.x * 3.0) * 0.28;
+    float polar = smoothstep(0.62, 0.95, abs(dir.y));
+    float v = (belts * (1.0 - 0.7 * polar) + cell.x * 1.25 + detail * 0.5) * uBelt[5] + uBelt[3] + eye;
+    // Gaps show the heat below; the tops of the highest cloud catch a little.
+    float open = smoothstep(-0.9, 1.35, v);
+    float high = smoothstep(0.15, 1.25, -v + cell.y * 0.12 + detail * 0.6);
+    vec3 c = mix(uDeck, uHot, open * open);
+    c = mix(c, uTop * (0.5 + 0.6 * detail), high * 0.5);
+    // Curtains of light round the magnetic poles, which are not the true ones.
+    vec3 pole = normalize(uPole);
+    vec3 east = normalize(cross(pole, vec3(0.31, 0.2, 0.93)));
+    float round = atan(dot(dir, east), dot(dir, cross(pole, east)));
+    float m = abs(dot(dir, pole)) + sin(round * 3.0 + uSeed) * 0.012 + sin(round * 7.0 - uTime * 0.02) * 0.006;
+    // Sharp on the poleward side, trailing off below, in folds and rays.
+    float edge = (m - 0.925) * 60.0;
+    float ring = edge > 0.0 ? exp(-edge * edge * 1.6) : exp(edge * 0.75);
+    float inner = exp(-pow((m - 0.955) * 110.0, 2.0)) * (0.5 + 0.5 * sin(round * 2.0 + uSeed * 3.0));
+    float folds = sin(round * 19.0 + sin(round * 5.0 + uTime * 0.05) * 3.0) * 0.5 + 0.5;
+    float curtain = (0.25 + 0.75 * folds * folds) * (0.55 + 0.45 * sin(round + uSeed * 2.0));
+    ring += inner * 0.6;
+    // Air, seen edge on.
+    float mu = clamp(dot(dir, normalize(uCameraLocal)), 0.0, 1.0);
+    c += uTop * pow(1.0 - mu, 4.0) * 0.8;
+    return c + uAurora * ring * curtain * 1.6;
+  }
 
   void main() {
     #include <logdepthbuf_fragment>
@@ -95,6 +164,8 @@ const SURFACE_FRAGMENT = /* glsl */ `
 
     if (uHasMap > 0.5) {
       base *= max(1.0 + gran * uGranContrast * 0.7, 0.5);
+    } else if (uBands > 0.5) {
+      base = coolFace(dir, grainShown);
     } else {
       // Gas welling up and sinking back at several sizes at once, each carried
       // sideways by the one above it so it reads as flowing and not as clouds.
@@ -136,7 +207,7 @@ const SURFACE_FRAGMENT = /* glsl */ `
     // Looking straight down into a star you see its hottest light, and at the
     // very edge the thin red-lit layer above the surface.
     if (uHasMap < 0.5) base = mix(base, vec3(dot(base, vec3(0.3333))) * 1.25, 0.34 * mu * mu * uWhite);
-    base += uColour * pow(1.0 - mu, 5.0) * 0.55;
+    base += uColour * pow(1.0 - mu, 5.0) * 0.55 * (1.0 - uBands);
 
     gl_FragColor = vec4(base * uIntensity * limb, 1.0);
   }
@@ -431,6 +502,15 @@ export class Star {
         uSeed: { value: surface.seed },
         uLumpy: { value: surface.lumpy ?? 0 },
         uWhite: { value: surface.white ?? 0.5 },
+        uBands: { value: surface.cool ? 1 : 0 },
+        uBelt: { value: surface.cool?.belt ?? [0, 0, 0, 0, 0, 0] },
+        uDeck: { value: new Vector3(...(surface.cool?.deck ?? [0, 0, 0])) },
+        uHot: { value: new Vector3(...(surface.cool?.hot ?? [0, 0, 0])) },
+        uTop: { value: new Vector3(...(surface.cool?.top ?? [0, 0, 0])) },
+        uAurora: { value: new Vector3(...(surface.cool?.aurora ?? [0, 0, 0])) },
+        uPole: { value: new Vector3(...(surface.cool?.tilt ?? [0, 1, 0])) },
+        uStorms: { value: (surface.cool?.storms ?? [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]).map((v) => new Vector4(...v)) },
+        uIce: { value: surface.cool?.ice ?? 0 },
       },
       vertexShader: SURFACE_VERTEX,
       fragmentShader: SURFACE_FRAGMENT,
@@ -440,6 +520,8 @@ export class Star {
     this.group.add(this.mesh);
     this.baseIntensity = intensity;
 
+    // Something too cool to be a star does not dazzle the lens once you can see its face.
+    this.glareShare = surface.cool?.glare ?? 1;
     this.baseCorona = intensity * 0.22 * (surface.glow ?? 1);
     // The glow of a swollen star reaches several of its own radii out, and
     // its dust shells further still.
@@ -576,7 +658,7 @@ export class Star {
       f.uSpikes.value = Math.max(1 - clamp((discRadiusPx - 4) / 40, 0, 1), 0.3);
       f.uResolved.value = clamp((discRadiusPx - 14) / 30, 0, 1);
       f.uIntensity.value = (0.25 + 0.95 * Math.sqrt(g)) * smooth(g / 0.012)
-        * (1 - 0.62 * f.uResolved.value) * visibility * Math.max(lensTransmission, 0.35) * starOptics.glare.value;
+        * (1 - 0.62 * f.uResolved.value) * (1 - f.uResolved.value * (1 - this.glareShare)) * visibility * Math.max(lensTransmission, 0.35) * starOptics.glare.value;
     }
   }
 }

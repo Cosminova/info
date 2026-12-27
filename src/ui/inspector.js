@@ -86,7 +86,7 @@ const orbitsAPlanet = (spec) => Boolean(spec.parent) && !isStarKey(spec.parent);
  * field would mean two places to keep in step.
  */
 export function classifyBody(spec, key) {
-  if (key === 'sun') return 'G-type main sequence star';
+  if (key === 'sun') return 'Yellow dwarf \u00b7 G2V';
   const isMoon = orbitsAPlanet(spec);
   const r = spec.radiusKm;
   if (!isMoon) {
@@ -103,6 +103,9 @@ export function classifyBody(spec, key) {
   if (r > 1500) return 'Major moon';
   return 'Regular moon';
 }
+
+/** A spectral type without the dots the catalogue cuts a long one short with. */
+const spectrum = (spect) => spect?.replace(/\.{2,}$/, '');
 
 const GENERATED = 'Generated \u2014 not observed; invented by rules from real populations';
 
@@ -290,7 +293,7 @@ export function describe(resolved, context = {}) {
     const s = resolved.spec;
     const className = resolved.dest?.detail ?? (resolved.kind === 'neutron-star' ? 'Neutron star in a pair' : 'Deep-sky object');
     add('Class', className, true);
-    if (s.alt) add('Also known as', s.alt, true);
+    if (s.alt || s.aka?.length) add('Also known as', s.alt ?? s.aka.join(', '), true);
     if (s.massSol) add('Mass', `${num(s.massSol, 2)} \u00d7 Sun`);
     if (s.distPc) add('Distance from Sun', `${num(s.distPc, 0)} pc \u00b7 ${num(s.distPc * 3.26156, 0)} ly`);
     if (s.radiusPc) add('Radius', `${num(s.radiusPc * 3.26156, s.radiusPc < 1 ? 2 : 0)} ly`);
@@ -309,7 +312,8 @@ export function describe(resolved, context = {}) {
   if (resolved.kind === 'star') {
     const dest = resolved.dest ?? {};
     const system = dest.system;
-    add('Class', dest.spect ? `Star, type ${dest.spect}` : 'Star', true);
+    add('Class', [dest.detail ?? resolved.starKind ?? 'Star', dest.spect && `type ${spectrum(dest.spect)}`].filter(Boolean).join(', '), true);
+    if (dest.aka?.length) add('Also known as', dest.aka.join(', '), true);
     if (dest.distPc) {
       add('Distance from Sun', `${num(dest.distPc, 2)} pc \u00b7 ${num(dest.distPc * 3.26156, 2)} ly`);
     }
@@ -351,7 +355,7 @@ export function describe(resolved, context = {}) {
       const planets = system?.planets?.length ? (system.generated ? '; its planets are generated' : '; its planets are known') : '';
       add('Data', `Catalogued \u2014 position and brightness measured${planets}`, true);
     }
-    return { title: resolved.name, className: dest.spect ? `Star \u00b7 ${dest.spect}` : 'Star', kind: 'star', rows };
+    return { title: resolved.name, className: [dest.detail ?? resolved.starKind ?? 'Star', spectrum(dest.spect)].filter(Boolean).join(' \u00b7 '), kind: 'star', badge: dest.subtype ?? resolved.starKind, rows };
   }
 
   // Everything else is a solid body: a planet, a moon, or an exoplanet.
@@ -534,8 +538,9 @@ export function createInspector({ onAction }) {
       }
 
       text(name, described.title);
-      text(cls, described.className);
-      text(kindBadge, described.kind.replace('-', ' '));
+      // The badge has said what kind of star it is; beside it goes only its type.
+      text(cls, described.badge ? described.className.split(' \u00b7 ').slice(1).join(' ') : described.className);
+      text(kindBadge, described.badge ?? described.kind.replace('-', ' '));
       kindBadge.className = `badge k-${described.kind}`;
 
       // The row skeleton is keyed on the labels plus the object, so selecting a
