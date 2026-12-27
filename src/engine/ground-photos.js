@@ -137,7 +137,7 @@ export function groundPhotoUniforms(spec) {
     uGroundKind: { value: new Vector4(...kind) },
     uGroundCold: { value: cold },
     uGroundLife: { value: life },
-    uGroundTint: { value: new Vector3(...(spec.key === 'mars' ? [0.46, 0.98, 1.4] : [1, 1, 1])) },
+    uGroundTint: { value: new Vector3(...(spec.key === 'mars' ? [0.46, 0.98, 1.4] : spec.key === 'earth' ? [1.06, 0.9, 1.12] : [1, 1, 1])) },
     uLifeTint: { value: new Vector3(...(spec.groundLife?.tint ?? [0.1, 0.2, 0.07])) },
   };
 }
@@ -304,7 +304,13 @@ export const GROUND_PHOTO_GLSL = /* glsl */ `
     }
     // Leaves underfoot are greener and lighter than the same land from orbit,
     // where the shade between them is averaged in.
-    if (a == 5) albedo = mix(albedo, vec3(0.10, 0.15, 0.045), 0.55 * cover * uGroundLife * step(0.5, uHasColourMap));
+    // A meadow is never one green: it dries to straw in patches a stride across
+    // and in others the size of a field.
+    if (a == 5) {
+      float straw = clamp(patchA * 0.55 + patchB * 0.25 + (light - 1.0) * 0.35, 0.0, 0.85);
+      vec3 leaves = mix(vec3(0.062, 0.088, 0.034), vec3(0.142, 0.128, 0.066), straw);
+      albedo = mix(albedo, leaves, 0.8 * cover * uGroundLife * step(0.5, uHasColourMap));
+    }
     albedo *= mix(vec3(1.0), tone, cover);
     vec3 lean = transpose(uMapBasis) * slope;
     lean -= normal * dot(lean, normal);

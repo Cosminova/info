@@ -89,7 +89,8 @@ export const BODIES = [
     cloudMap: 'clouds',
     nightMap: true,
     oceanMap: true,
-    atmosphere: { height: 0.016, density: 1.6, tint: [0.32, 0.52, 1.0] },
+    // Optical depths straight up, measured: gas in red, green and blue, and ozone.
+    atmosphere: { height: 0.016, density: 1.6, tint: [0.32, 0.52, 1.0], rayleigh: [0.046, 0.108, 0.265], absorb: [0.016, 0.03, 0.001] },
   },
   {
     key: 'moon',

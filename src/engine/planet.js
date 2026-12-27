@@ -1742,6 +1742,11 @@ uniform float uWaveTime;
       albedo = mix(albedo, mix(shelf, uSeaDeep, deep), wet);
     }
 
+    // Out to the horizon the land carries on in the colours it has underfoot.
+    if (uGroundLife > 0.0 && uHasColourMap > 0.5 && uGroundNear > 0.0) {
+      float green = smoothstep(1.0, 1.25, albedo.g / max(albedo.b, 1e-4)) * smoothstep(0.86, 1.0, albedo.g / max(albedo.r, 1e-4));
+      albedo = mix(albedo, vec3(0.092, 0.106, 0.046), 0.75 * green * uGroundNear);
+    }
     if (photo > 0.01 && !gDrowned) {
       if (uTestWorld > 0.5) gGrown = max(testRegion(dir, 1), testRegion(dir, 6));
       else if (uHasColourMap > 0.5) {
@@ -1909,7 +1914,10 @@ uniform float uWaveTime;
     // and gone by the time the camera is down among where they would be.
     float overcast = 0.0;
     if (uHasClouds > 0.5) {
-      float high = smoothstep(45.0, 160.0, length(uCameraLocal) - uRadius);
+      float high = smoothstep(105.0, 160.0, length(uCameraLocal) - uRadius);
+      vec3 toSun = uSunDir - dir * dot(uSunDir, dir);
+      vec2 thrown = vec2(dot(toSun, normalize(cross(vec3(0.0, 1.0, 0.0), dir))), toSun.y) * 0.0016;
+      colour *= 1.0 - 0.5 * smoothstep(0.15, 0.85, wrapTexture(uCloudMap, uv + thrown).r) * sunVis;
       if (high > 0.0) {
         // Seen a few kilometres above the ground they are over, and their
         // shadow falls a little further from the sun.
@@ -1920,10 +1928,6 @@ uniform float uWaveTime;
         float torn = smoothstep(1.2, 0.2, pixelAngle / texel);
         if (torn > 0.0) map *= 1.0 + torn * (fbmd(dir * 900.0, 5, 2.1, 0.6).x * 1.1 - 0.05);
         overcast = smoothstep(0.05, 0.56, map) * high;
-        vec3 toSun = uSunDir - dir * dot(uSunDir, dir);
-        vec2 thrown = vec2(dot(toSun, normalize(cross(vec3(0.0, 1.0, 0.0), dir))), toSun.y) * 0.0016;
-        float shadow = smoothstep(0.15, 0.85, wrapTexture(uCloudMap, uv + thrown).r) * high;
-        colour *= 1.0 - 0.5 * shadow * sunVis;
       }
     }
     if (water > 0.001 && uSpecular > 0.0) {
@@ -1945,6 +1949,10 @@ uniform float uWaveTime;
         float ripples = 1.0 - smoothstep(0.05, 0.3, footprintLong);
         if (ripples > 0.0) {
           sea.yz += fbmd(vec3(at * 3.1 + vec2(uWaveTime * 0.9, -uWaveTime * 0.5), uWaveTime * 0.7), 3, 2.13, 0.6).yz * 0.13 * ripples;
+          // Cat's paws, turned against the ones above so no grid shows in the glitter.
+          vec2 turnedAt = mat2(0.8, 0.6, -0.6, 0.8) * at;
+          vec2 paws = fbmd(vec3(turnedAt * 13.0 + uWaveTime * 1.1, uWaveTime * 1.6), 3, 2.27, 0.62).yz;
+          sea.yz += (paws * mat2(0.8, 0.6, -0.6, 0.8)) * 0.085 * ripples * (1.0 - smoothstep(0.012, 0.08, footprintLong));
         }
         float rough = 0.62 + gust * 0.55;
         vec3 g = (uSeaEast * sea.y + uSeaNorth * sea.z) * rough;
@@ -1952,10 +1960,13 @@ uniform float uWaveTime;
         float day = dayside * open;
         vec3 sunIn = uSunColour * uSunIntensity;
         float facing = clamp(dot(waveNormal, view), 0.0, 1.0);
-        float mirror = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
+        // Far off, the waves are below a pixel but still there: only the sides
+        // turned this way are seen, which mirror less, and from higher in the sky.
+        float unseen = smoothstep(0.05, 2.5, footprintLong);
+        float mirror = 0.02 + 0.98 * pow(1.0 - facing, 5.0) / (1.0 + 1.7 * unseen);
         // The sky it mirrors is deep overhead and pale low down.
         vec3 bounceDir = reflect(-view, waveNormal);
-        float high = clamp(dot(bounceDir, dir), 0.0, 1.0);
+        float high = clamp(dot(bounceDir, dir) + 0.16 * unseen, 0.0, 1.0);
         vec3 zenith = uAtmosphereTint * 0.5;
         vec3 skyHere = mix(mix(uAtmosphereTint, vec3(0.9), 0.6), zenith, pow(high, 0.45))
           * sunIn * 0.42 * day * step(0.0001, uAtmosphereDensity);
@@ -1983,13 +1994,15 @@ uniform float uWaveTime;
       } else if (uNaturalSurface > 0.5 && uAtmosphereDensity > 0.0) {
         // Seen at a slant water is a mirror, and what it mirrors is the sky.
         float facing = max(dot(waveNormal, view), 0.0);
-        float mirror = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
+        float mirror = 0.02 + 0.98 * pow(1.0 - facing, 5.0) / 2.7;
         vec3 sky = mix(uAtmosphereTint, vec3(0.75), 0.35) * sunlight * uSunIntensity * 0.32 * dayside;
         colour = mix(colour, sky, clamp(mirror, 0.0, 0.7) * water);
       }
       vec3 halfway = normalize(uSunDir + view);
       float turned = max(dot(waveNormal, halfway), 0.0);
-      float spec = pow(turned, 260.0) * (1.0 + 1.4 * waveVis);
+      // Each facet close by throws one hard spark; far off they blur together.
+      float spark = waveVis * (1.0 - smoothstep(0.02, 0.6, footprintW));
+      float spec = pow(turned, mix(260.0, 1500.0, spark)) * (1.0 + 1.4 * waveVis + 2.0 * spark);
       // From orbit it is a broad sheen, brightest where the wind is slack, with
       // no edge to it: the waves under a pixel face every way.
       float sheen = 0.0;
@@ -2310,6 +2323,8 @@ const SKY_COMMON = /* glsl */ `
   uniform float uGroundKm;
   uniform float uFlattening;
   uniform vec3 uRayleigh;
+  // What the gas swallows rather than scatters: ozone, on Earth.
+  uniform vec3 uAbsorb;
   uniform float uMie;
   uniform float uMieG;
   uniform float uScaleHeight;
@@ -2529,6 +2544,7 @@ const SKY_INSCATTER_FRAGMENT = /* glsl */ `
   uniform vec3 uMieTint;
   uniform vec3 uDustTint;
   uniform float uDustBroad;
+  uniform float uManyBounces;
   // 0 under the air, 1 well above it. Seen from space the path radiance sits
   // over a lit surface instead of a black sky, and at uBrightness it drowns it.
   uniform float uFromSpace;
@@ -2568,6 +2584,8 @@ const SKY_INSCATTER_FRAGMENT = /* glsl */ `
     vec2 viewColumn = vec2(0.0);
     vec3 sumR = vec3(0.0);
     vec3 sumM = vec3(0.0);
+    // Light on its second bounce or later, which gets round what stops a beam.
+    vec3 sumMany = vec3(0.0);
 
     float prev = 0.0;
     for (int i = 0; i < STEPS; i++) {
@@ -2588,8 +2606,9 @@ const SKY_INSCATTER_FRAGMENT = /* glsl */ `
 
       vec2 lightColumn = columnToSpace(p, uSunDir);
       vec3 tau = uRayleigh * (viewColumn.x + lightColumn.x)
-        + vec3(uMie * (viewColumn.y + lightColumn.y));
+        + vec3(uMie * (viewColumn.y + lightColumn.y)) + uAbsorb * (viewColumn.x + lightColumn.x);
       vec3 transmittance = exp(-tau);
+      sumMany += density.x * exp(-tau * 0.42) * dt;
       // Under a low sun the air over the ground is lit by little but the
       // single-scattered beam, which leaves a hard edge along the terminator
       // from space; the ground's own light fades gradually there, so this does too.
@@ -2603,7 +2622,7 @@ const SKY_INSCATTER_FRAGMENT = /* glsl */ `
     // which under a noon sky is most of it: it is why the whole dome is bright
     // and evenly blue rather than a dim tint. Isotropic, and weighted the same
     // as the single-scattered Rayleigh light it came from.
-    vec3 multiple = sumR * uRayleigh * 0.16;
+    vec3 multiple = mix(sumR * 0.16, sumMany * 0.12, uManyBounces * (1.0 - uFromSpace)) * uRayleigh;
     // The gas is what washes a lit disc out; dust is meant to.
     vec3 colour = ((sumR * uRayleigh * phaseR + multiple) * mix(1.0, 0.4, uFromSpace) + sumM * uMie * mieColour)
       * uSunColour * min(uSunIntensity, 2.4) * uBrightness;
@@ -3055,6 +3074,11 @@ export class Planet {
       const baseKm = spec.testWorld ? 14 : Math.max(2, Math.min(10, this.radius * (spec.cloudHeight ?? .0022)));
       this.cloudVolume = createVolumeClouds(this.material, this.radius, baseKm, spec.testWorld ? 5 : 4);
       this.spin.add(this.cloudVolume);
+    } else if (spec.cloudMap && !spec.atmosphere?.overcast) {
+      this.cloudVolume = createVolumeClouds(this.material, this.radius, 1.6, 3.6, { flattening: spec.flattening, photographed: true });
+      this.cloudVolume.visible = false;
+      this.photographedClouds = true;
+      this.spin.add(this.cloudVolume);
     }
 
     if (spec.atmosphere) {
@@ -3136,12 +3160,13 @@ export class Planet {
       uEyeKm: { value: 0 },
       uFlattening: { value: spec.flattening ?? 0 },
       uRayleigh: {
-        value: new Vector3(
+        value: air.rayleigh ? new Vector3(...air.rayleigh).divideScalar(scaleHeightKm) : new Vector3(
           (zenith * tint[0]) / peak / scaleHeightKm,
           (zenith * tint[1]) / peak / scaleHeightKm,
           (zenith * tint[2]) / peak / scaleHeightKm,
         ),
       },
+      uAbsorb: { value: new Vector3(...(air.absorb ?? [0, 0, 0])).divideScalar(scaleHeightKm) },
       // Clear-air aerosol: an optical depth of a few hundredths straight up.
       uMie: { value: (air.aerosol ?? 0.02 * air.density) / mieHeightKm },
       uMieG: { value: air.mieG ?? 0.76 },
@@ -3191,6 +3216,7 @@ export class Planet {
         uMieTint: { value: new Color(...(air.mieTint ?? [1, 1, 1])) },
         uDustTint: { value: new Color(...(air.dustTint ?? [1, 1, 1])) },
         uDustBroad: { value: air.dustBroad ?? 0 },
+        uManyBounces: { value: air.aerosol === undefined && !air.overcast ? 1 : 0 },
         uFromSpace: { value: 0 },
         uSkyWeather: { value: spec.testWorld ? 1 : 0 },
         uWeatherTime: { value: 0 },
@@ -3612,9 +3638,14 @@ export class Planet {
 
     const spec = this.spec;
     u.uCloudCover.value = worldOptions.clouds ? spec.cloudCover ?? 0 : 0;
-    if (this.cloudVolume) this.cloudVolume.visible = worldOptions.clouds;
     u.uHasClouds.value = worldOptions.clouds && u.uCloudMap.value ? 1 : 0;
     const distance = Math.max(cameraLocal.length() - this.radius, 1e-4);
+    if (this.cloudVolume) {
+      // The flat layer drawn into the ground goes as these come, and back again.
+      const near = this.photographedClouds ? clamp((160 - distance) / 45, 0, 1) : 1;
+      this.cloudVolume.material.uniforms.uFade.value = near * near * (3 - 2 * near);
+      this.cloudVolume.visible = worldOptions.clouds && near > 0 && (!this.photographedClouds || u.uHasClouds.value > 0);
+    }
     // Quality enters the surface shader as a lie about how sharp the screen is.
     // Every procedural term picks its octave count from the angular size of a
     // pixel, so telling it the pixels are wider than they are drops octaves in
