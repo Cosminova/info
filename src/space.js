@@ -1633,7 +1633,13 @@ controls.onClick = (x, y) => {
   const dot = pickDot(x, y);
   // A named thing wins a near tie: a craft marker drawn over a bright star is
   // the craft being clicked.
-  if (dot && (!hit || dot.score < hit.score - 2)) {
+  // A cloud or a cluster is all round its own stars, so once it is big enough
+  // to aim between them its stars come first. Small, it is the thing meant.
+  const cloud = hit && dot && /^(neb|cl):/.test(hit.key);
+  const around = cloud && hit.px > 60
+    && ['member', 'gen', 'hyg', 'gaia'].includes(dot.dot.kind);
+  const speck = cloud && hit.px <= 60 && dot.dot.kind === 'member';
+  if (dot && !speck && (!hit || around || dot.score < hit.score - 2)) {
     const key = destinationForDot(dot.dot);
     if (key) selectTarget(key, { fly: true });
     return;
@@ -3007,6 +3013,7 @@ function pickNamed(clientX, clientY) {
   camera.updateMatrixWorld();
   let best = null;
   let bestScore = 28;
+  let bestPx = 0;
   const blocker = pointerOcclusion(nx, ny);
 
   const consider = (key, world, radius, minPixels = 0, frameKey = null, local = null) => {
@@ -3025,6 +3032,7 @@ function pickNamed(clientX, clientY) {
     if (score < bestScore) {
       bestScore = score;
       best = key;
+      bestPx = px;
     }
   };
 
@@ -3095,7 +3103,7 @@ function pickNamed(clientX, clientY) {
   if (!best && blocker.key && blocker.key !== state.target) {
     return { key: blocker.key, score: 0 };
   }
-  return best ? { key: best, score: bestScore } : null;
+  return best ? { key: best, score: bestScore, px: bestPx } : null;
 }
 
 /**
@@ -3129,14 +3137,14 @@ function pickDot(clientX, clientY) {
   let best = null;
   let bestScore = DOT_PICK_PX;
   const hidden = pointerOcclusion((clientX / width) * 2 - 1, -(clientY / height) * 2 + 1).km;
-  const test = (x, y, z, bonus) => {
+  const test = (x, y, z, bonus, reach = DOT_PICK_PX) => {
     const w = e[3] * x + e[7] * y + e[11] * z + e[15];
     if (!(w > 0)) return false;
     if (hidden < Infinity && x * x + y * y + z * z > hidden * hidden) return false;
     const sx = ((e[0] * x + e[4] * y + e[8] * z + e[12]) / w * 0.5 + 0.5) * width;
     const sy = (0.5 - (e[1] * x + e[5] * y + e[9] * z + e[13]) / w * 0.5) * height;
     const d = Math.hypot(sx - clientX, sy - clientY);
-    if (d > DOT_PICK_PX) return false;
+    if (d > reach) return false;
     const score = d - bonus;
     if (score >= bestScore) return false;
     bestScore = score;
@@ -3145,8 +3153,10 @@ function pickDot(clientX, clientY) {
   const limit = deepField.starMaterial.uniforms.limitMagnitude.value;
   const starBonus = (absMag, distKm) => {
     const rel = limit - (absMag + 5 * Math.log10(Math.max(distKm / PC_KM, 1e-8)) - 5);
-    return rel < -0.8 ? null : clamp(rel, 0, 4);
+    return rel < -0.8 ? null : clamp(rel, 0, 12);
   };
+  // A bright star is drawn as a glow many pixels wide, all of it the star.
+  const starReach = (bonus) => DOT_PICK_PX + bonus;
 
   // The stars generated for the galaxy the camera is in.
   if (cosmos.starPoints.visible) {
@@ -3157,7 +3167,7 @@ function pickDot(clientX, clientY) {
       const y = w[q * 3 + 1] - cam.y;
       const z = w[q * 3 + 2] - cam.z;
       const bonus = starBonus(cosmos.absMag[q], Math.hypot(x, y, z));
-      if (bonus === null || !test(x, y, z, bonus)) continue;
+      if (bonus === null || !test(x, y, z, bonus, starReach(bonus))) continue;
       best = {
         kind: 'gen',
         seed: cosmos.seeds[q],
@@ -3175,7 +3185,7 @@ function pickDot(clientX, clientY) {
       const y = w[i * 3 + 1] - cam.y;
       const z = w[i * 3 + 2] - cam.z;
       const bonus = starBonus(deepField.absMag[i], Math.hypot(x, y, z));
-      if (bonus === null || !test(x, y, z, bonus)) continue;
+      if (bonus === null || !test(x, y, z, bonus, starReach(bonus))) continue;
       best = { kind: 'hyg', index: i, absMag: deepField.absMag[i], bv: data.catalog.colorIndex[i], world: new Vector3(w[i * 3], w[i * 3 + 1], w[i * 3 + 2]) };
     }
   }
@@ -3187,7 +3197,7 @@ function pickDot(clientX, clientY) {
       const y = p[i * 3 + 1] - cam.y;
       const z = p[i * 3 + 2] - cam.z;
       const bonus = starBonus(gaia.absMag[i], Math.hypot(x, y, z));
-      if (bonus === null || !test(x, y, z, bonus)) continue;
+      if (bonus === null || !test(x, y, z, bonus, starReach(bonus))) continue;
       best = { kind: 'gaia', index: i, absMag: gaia.absMag[i], bv: gaia.bv[i], world: new Vector3(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]) };
     }
   }
@@ -3195,7 +3205,7 @@ function pickDot(clientX, clientY) {
   let member = null;
   deepObjects.forEachStar(cam, (item, index, x, y, z, lum) => {
     const bonus = starBonus(4.83 - 2.5 * Math.log10(lum) - 1.5, Math.hypot(x, y, z));
-    if (bonus === null || !test(x, y, z, bonus)) return;
+    if (bonus === null || !test(x, y, z, bonus, starReach(bonus))) return;
     member = { item, index };
   });
   if (member) best = { kind: 'member', ...deepObjects.starRecord(member.item, member.index) };
@@ -3223,8 +3233,8 @@ function pickDot(clientX, clientY) {
     if (!test(x, y, z, Math.min(px, 30) * 0.35 + 1)) continue;
     best = { kind: 'galaxy', frame: g };
   }
-  // And the field beyond them.
-  cosmos.field.forEachPoint(cam, pxPerRad, (id, level, x, y, z, brightness, record) => {
+  // And the field beyond them, behind any star that was hit.
+  if (!best) cosmos.field.forEachPoint(cam, pxPerRad, (id, level, x, y, z, brightness, record) => {
     if (!test(x * MPC_KM, y * MPC_KM, z * MPC_KM, brightness * 2)) return;
     best = { kind: 'field', id, level, world: { x: cam.x / MPC_KM + x, y: cam.y / MPC_KM + y, z: cam.z / MPC_KM + z }, record };
   });
