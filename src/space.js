@@ -2156,6 +2156,13 @@ const tmpBodyInverse = new Quaternion();
  */
 const cameraGround = { key: null, km: 0, at: 0, dir: new Vector3(), altitudeKm: Infinity };
 let groundExposure = 1;
+/** Sine of the sun's height over the horizon, at the point under the camera. */
+function sunHeightOver(key) {
+  const u = surfaceOf(key)?.planet.material.uniforms;
+  if (!u) return 0;
+  const eye = u.uCameraLocal.value;
+  return eye.dot(u.uSunDir.value) / Math.max(eye.length(), 1e-6);
+}
 const groundProbeDirs = [new Vector3()];
 const GROUND_CLEARANCE_KM = 0.004;
 const SHIP_CLEARANCE_KM = 0.03;
@@ -2190,20 +2197,40 @@ function queueGroundProbe(surface, key, local, altitude, settle, now) {
   if (probes.exact._asyncProbe || probes.smooth._asyncProbe) return true;
   const pixels = planet.material.uniforms.uPixelsPerRadian?.value ?? 1000;
   const dir = local.clone();
-  const reads = [planet.groundHeightsKmAsync(renderer, [dir], { owner: probes.exact })];
+  // The answer comes a few frames late, and flying low that is long enough to
+  // meet a ridge nobody had measured. So the ground is also asked for where the
+  // camera will be by then, and the highest of them is the floor.
+  const dirs = [dir];
+  const since = (now - (cameraGround.seenAt ?? 0)) / 1000;
+  if (cameraGround.key === key && cameraGround.seen && since > 0 && since < 0.5) {
+    const drift = dir.clone().sub(cameraGround.seen).multiplyScalar(1 / since);
+    const most = 3 / radius;
+    for (const ahead of [0.04, 0.08, 0.12, 0.17, 0.23, 0.3, 0.4]) {
+      const step = drift.clone().multiplyScalar(ahead);
+      if (step.length() > most) step.setLength(most);
+      dirs.push(dir.clone().add(step).normalize());
+    }
+  }
+  cameraGround.seen = dir;
+  cameraGround.seenAt = now;
+  const reads = [planet.groundHeightsKmAsync(renderer, dirs, { owner: probes.exact })];
   if (altitude < 3) {
     // The smoothed relief a coarse patch would draw: see groundUnder.
     const angle = Math.max((Math.max(altitude, 0.05) / radius / pixels) * 16, 0.02 / radius);
     if (probes.smooth._probeMaterial) probes.smooth._probeMaterial.uniforms.uProbePixelAngle.value = angle;
-    reads.push(planet.groundHeightsKmAsync(renderer, [dir], { owner: probes.smooth, pixelAngle: angle }));
+    reads.push(planet.groundHeightsKmAsync(renderer, dirs, { owner: probes.smooth, pixelAngle: angle }));
   }
   cameraGround.at = now;
   cameraGround.dir.copy(dir);
+  const asked = cameraGround.asked;
   Promise.all(reads).then((answers) => {
     // The camera may have moved on to another body while this was in flight.
-    if (cameraGround.key !== key) return;
-    const heights = answers.map((a) => a?.[0]).filter((h) => Number.isFinite(h) && Math.abs(h) < radius * 0.25);
-    if (heights.length) settle(Math.max(...heights));
+    // And an answer measured on the spot since then is the better one.
+    if (cameraGround.key !== key || cameraGround.asked !== asked) return;
+    const heights = answers.flatMap((a) => (a ? [...a] : [])).filter((h) => Number.isFinite(h) && Math.abs(h) < radius * 0.25);
+    if (!heights.length) return;
+    settle(Math.max(...heights));
+    cameraGround.checked = dirs;
   }).catch(() => {
     // A lost read leaves the last height standing; ask again next frame.
     cameraGround.at = 0;
@@ -2237,7 +2264,14 @@ function groundUnder(key, point, now) {
   const stale = cameraGround.key !== key
     || now - cameraGround.at > 120
     || cameraGround.dir.angleTo(local) * surface.radius > Math.max(altitude * 0.05, 0.001);
-  if (stale) {
+  // How far the camera is, over the ground, from anywhere that has been
+  // measured. Land climbs at most about as steeply as this allows, so within
+  // that distance the last answer is safe and past it there could be a hillside.
+  const unmeasured = cameraGround.key === key && cameraGround.checked
+    ? Math.min(...cameraGround.checked.map((d) => d.distanceTo(local))) * surface.radius
+    : Infinity;
+  const blind = unmeasured > Math.max(altitude * 0.2, 0.006);
+  if (stale || blind) {
     const uniforms = surface.planet.material.uniforms;
     const settle = (km) => {
       if (!Number.isFinite(km) || Math.abs(km) > surface.radius * 0.25) km = demGroundKm(key, local) ?? 0;
@@ -2250,7 +2284,7 @@ function groundUnder(key, point, now) {
     };
     // Probe only near a surface, caching stationary answers. A cached height
     // from another direction cannot safely constrain this frame's position.
-    if (cameraGround.key === key && queueGroundProbe(surface, key, local, altitude, settle, now)) {
+    if (cameraGround.key === key && !blind && queueGroundProbe(surface, key, local, altitude, settle, now)) {
       return { up, distance, radius: figureRadius, groundKm: cameraGround.km * radialScale };
     }
     let km = surface.planet.groundHeightsKm(renderer, groundProbeDirs)[0];
@@ -2270,6 +2304,8 @@ function groundUnder(key, point, now) {
     settle(km);
     cameraGround.at = now;
     cameraGround.dir.copy(local);
+    cameraGround.checked = [local.clone()];
+    cameraGround.asked = (cameraGround.asked ?? 0) + 1;
   }
   if (cameraGround.key !== key) return null;
   return { up, distance, radius: figureRadius, groundKm: cameraGround.km*radialScale };
@@ -2286,6 +2322,7 @@ function floorBeforeControls(resolved, now) {
   controls.minDistanceRadii = 1.000001;
   controls.horizon = null;
   controls.groundFloor = false;
+  controls.groundHeightAt = null;
   if (controls.mode === 'roam' || state.viewFromEarth || state.riding || !resolved) return;
   // A galaxy has no surface to stop at. Held a radius out, you could look at
   // the Magellanic Clouds but never go into them, among their stars.
@@ -2302,6 +2339,7 @@ function floorBeforeControls(resolved, now) {
   const surface = surfaceOf(resolved.key);
   controls.walkFrame = surface?.orientation ?? null;
   controls.walkAxisScale.copy(surface?.planet.material.uniforms.uAxisScale?.value ?? tmpUnitScale);
+  if (surface) controls.groundHeightAt = (dir) => surface.planet.standingHeightKm(renderer, dir);
   if (controls.mode === 'walk' && surface) {
     walkOnGround(surface, resolved.key, now);
     return;
@@ -2310,7 +2348,8 @@ function floorBeforeControls(resolved, now) {
   if (!ground) return;
   const radius = resolved.radius;
   const floor = (ground.radius + ground.groundKm + ORBIT_CLEARANCE_KM) / radius;
-  controls.minDistanceRadii = Math.max(1.000001, floor);
+  // Below one on a flattened world, whose poles lie inside the sphere.
+  controls.minDistanceRadii = floor;
   controls.groundFloor = true;
   if (controls.distanceRadii < controls.minDistanceRadii) controls.distanceRadii = controls.minDistanceRadii;
   cameraGround.altitudeKm = ground.distance - radius - ground.groundKm;
@@ -2379,7 +2418,16 @@ function walkOnGround(surface, key, now) {
     walkSupport.epoch = controls.walkGroundEpoch;
   }
   controls.walkGroundAt = (dir) => walkSupport.floor(dir);
-  const floor = walkSupport.floor(controls.walkLocal, true);
+  controls.walkGroundAround = (dir) => walkSupport.highestAround(dir);
+  let floor = walkSupport.floor(controls.walkLocal, true);
+  // Just after touching down the relief is still arriving under your feet and
+  // the measured patch is a frame or two behind it, so for that moment the
+  // spot itself is measured every frame, whatever the wait.
+  walkSupport.since ??= now;
+  if (now - walkSupport.since < 1500) {
+    const exact = controls.groundHeightAt?.(controls.walkLocal);
+    if (Number.isFinite(exact)) floor = Math.max(Number.isFinite(floor) ? floor : -Infinity, exact + 0.0006);
+  }
   if (Number.isFinite(floor)) {
     const dt = Math.min(Math.max((now - (walkSupport.last ?? now)) / 1000, 0), 0.25);
     const gap = floor - controls.walkGroundKm;
@@ -2388,6 +2436,7 @@ function walkOnGround(surface, key, now) {
   walkSupport.last = now;
   cameraGround.key = key;
   cameraGround.km = controls.walkGroundKm;
+  cameraGround.checked = null;
   cameraGround.altitudeKm = controls.walkEyeKm;
 }
 
@@ -4054,7 +4103,9 @@ function frame(now) {
   // does: the Apollo frames are exposed for the regolith, not for space.
   const standing = controls.mode === 'walk' || cameraGround.altitudeKm < 3;
   const airless = !surfaceOf(state.target)?.planet.atmosphereMaterial;
-  const wanted = standing && airless ? 1.8 : 1;
+  // With the sun high the same ground is bright, and is stopped down instead.
+  const sunHigh = standing && airless ? sunHeightOver(state.target) : 0;
+  const wanted = standing && airless ? 1.8 - 1.15 * Math.min(Math.max((sunHigh - 0.05) / 0.5, 0), 1) : 1;
   groundExposure += (wanted - groundExposure) * Math.min(1, dt * 2);
   renderer.toneMappingExposure = groundExposure;
   dither.advance();

@@ -172,6 +172,9 @@ export class CubeSphere {
     // Which tile of the height atlas each patch reads, -1 for none, and the
     // quadtree address that identifies the patch from one frame to the next.
     this.slots = new Float32Array(maxPatches).fill(-1);
+    // Where each patch's corner is, in km from `base`: see place().
+    this.bases = new Float32Array(maxPatches * 3);
+    this.base = new Vector3();
     this.ids = new Float64Array(maxPatches);
 
     this.originAttr = new InstancedBufferAttribute(this.origins, 3);
@@ -180,8 +183,9 @@ export class CubeSphere {
     this.levelAttr = new InstancedBufferAttribute(this.levels, 1);
     this.morphAttr = new InstancedBufferAttribute(this.morphs, 1);
     this.slotAttr = new InstancedBufferAttribute(this.slots, 1);
+    this.baseAttr = new InstancedBufferAttribute(this.bases, 3);
     for (const attr of [
-      this.originAttr, this.rightAttr, this.upAttr, this.levelAttr, this.morphAttr, this.slotAttr,
+      this.originAttr, this.rightAttr, this.upAttr, this.levelAttr, this.morphAttr, this.slotAttr, this.baseAttr,
     ]) {
       attr.setUsage(35048); // DynamicDrawUsage
     }
@@ -191,6 +195,7 @@ export class CubeSphere {
     this.geometry.setAttribute('iLevel', this.levelAttr);
     this.geometry.setAttribute('iMorph', this.morphAttr);
     this.geometry.setAttribute('iSlot', this.slotAttr);
+    this.geometry.setAttribute('iBase', this.baseAttr);
 
     this._corner = new Vector3();
     this._centre = new Vector3();
@@ -336,6 +341,33 @@ export class CubeSphere {
     this.slotAttr.needsUpdate = true;
     this.geometry.instanceCount = this.patchCount;
     return this.patchCount;
+  }
+
+  /**
+   * Measures every patch's corner from a point near the camera, in doubles.
+   *
+   * On the graphics card a point given by its distance from the centre of an
+   * Earth can only sit on steps of half a metre, and with vertices a stride
+   * apart flat ground came out as a field of pits. Each patch is handed its
+   * corner relative to the camera instead, and builds outwards from there.
+   *
+   * @param {Vector3} near a point near the camera, km in the body's frame
+   * @param {number} radiusKm
+   * @param {Vector3} axes the figure's squash along each axis
+   */
+  place(near, radiusKm, axes) {
+    this.base.copy(near);
+    for (let i = 0; i < this.patchCount * 3; i += 3) {
+      const x = this.origins[i];
+      const y = this.origins[i + 1];
+      const z = this.origins[i + 2];
+      const k = radiusKm / Math.sqrt(x * x + y * y + z * z);
+      this.bases[i] = x * k * axes.x - near.x;
+      this.bases[i + 1] = y * k * axes.y - near.y;
+      this.bases[i + 2] = z * k * axes.z - near.z;
+    }
+    this.baseAttr.addUpdateRange(0, this.patchCount * 3);
+    this.baseAttr.needsUpdate = true;
   }
 
   _emit(ox, oy, oz, rx, ry, rz, ux, uy, uz, level, morph, id) {

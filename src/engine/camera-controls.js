@@ -1,12 +1,15 @@
 import { Quaternion, Vector2, Vector3 } from 'three';
 import { platform } from './platform.js';
-import { smoothWalkHeight } from './walk-camera-height.js';
+import { createWalkHeight, smoothWalkHeight } from './walk-camera-height.js';
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const smoothstep = (lo, hi, v) => {
   const t = clamp((v - lo) / (hi - lo), 0, 1);
   return t * t * (3 - 2 * t);
 };
+
+/** The least a walker's eye ever stands off the drawn ground: 60 cm. */
+const WALK_CLEARANCE_KM = 0.0006;
 
 /**
  * Touch gesture thresholds.
@@ -632,6 +635,7 @@ export class OrbitApproachControls {
     if (up.lengthSq() < 1e-18) up.set(0, 1, 0);
     up.normalize();
     this.walkGroundEpoch = (this.walkGroundEpoch ?? 0) + 1;
+    this._walkHeight = createWalkHeight();
     this._walkCameraHeight = NaN;
     const heading = this.walkHeadingLocal.copy(this._forward);
     const along = heading.dot(up);
@@ -653,6 +657,10 @@ export class OrbitApproachControls {
     // figure it is drawn as.
     up.divide(this.walkAxisScale).normalize();
     heading.addScaledVector(up, -heading.dot(up)).normalize();
+    // The ground here has not been measured for walking yet, and until it is the
+    // last height, from wherever that was, would put the first steps under it.
+    const ground = this.groundHeightAt?.(up);
+    if (Number.isFinite(ground)) this.walkGroundKm = ground + WALK_CLEARANCE_KM;
     this.walkEyeKm = 0.0017;
     this.lookYaw = 0;
     this.lookPitch = 0;
@@ -1337,7 +1345,11 @@ export class OrbitApproachControls {
 
   /** The eye and view direction for where the walker is standing now. */
   _walkView(dt = 0) {
-    this._walkCameraHeight = smoothWalkHeight(this._walkCameraHeight, this.walkGroundKm, this.walkEyeKm, dt);
+    this._walkCameraHeight = smoothWalkHeight((this._walkHeight ??= createWalkHeight()), this.walkGroundKm, this.walkEyeKm, dt);
+    // Whatever the smoothing asks for, the eye stays clear of the slope beside
+    // you as well as the ground under you.
+    const beside = this.walkGroundAround?.(this.walkLocal);
+    if (Number.isFinite(beside)) this._walkCameraHeight = Math.max(this._walkCameraHeight, beside + WALK_CLEARANCE_KM);
     const upL = this.walkLocal;
     const headingL = this.walkHeadingLocal;
     const up = this.groundUp.copy(upL);

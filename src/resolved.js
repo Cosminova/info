@@ -223,7 +223,7 @@ export class ResolvedBodies {
     }
     if (!(level > 0)) return cached?.gain ?? null;
 
-    const boost = uniforms.uAlbedoBoost?.value ?? 1;
+    const boost = BODY_BY_KEY.get(key)?.albedoBoost ?? 1;
     // Clamped because the measurement covers the whole map, including any black
     // margin, so it errs low for some bodies, and a runaway gain on a dark one is
     // worse than leaving it dark.

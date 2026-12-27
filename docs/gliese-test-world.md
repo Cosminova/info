@@ -52,7 +52,7 @@ SpaceEngine describes adaptive terrain and layered surface materials:
 
 This implementation uses those general techniques, not SpaceEngine code/assets.
 Material sources and CC0 licensing are recorded in
-`public/textures/ground/BIOME-CREDITS.md`; the rock material sources are recorded
+`public/textures/ground/CREDITS.md`; the rock material sources are recorded
 in `scripts/build-ground-textures.py`.
 
 ## Persistent geographical scatter

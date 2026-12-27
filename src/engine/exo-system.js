@@ -72,6 +72,13 @@ function airDensity(pressureBar) {
   return clamp(0.95 + Math.log10(pressureBar) * 0.75, 0.35, 3.2);
 }
 
+/** How much of the land living things cover, and the colour they give it. */
+function lifeOnLand({ life, palette }) {
+  const amount = { multicellular: 1, exotic: 1, unicellular: 0.3 }[life];
+  if (!amount) return undefined;
+  return { amount, tint: amount === 1 && palette?.lowland ? palette.lowland : [0.17, 0.19, 0.09] };
+}
+
 export function specFromPlanet(entry, described, hostKey) {
   const gaseous = described.gaseous;
   const character = exoCharacter(entry.name, described);
@@ -128,6 +135,9 @@ export function specFromPlanet(entry, described, hostKey) {
     erosionFreq,
     rockDensity: gaseous ? 0 : gliese12b ? 0.85 : 0.5,
     groundRelief: gaseous ? 0 : 1,
+    // Plants, in the colour their star would give them, or no more than a stain
+    // of microbes; the same land is green from orbit and grass underfoot.
+    groundLife: gaseous || airless || gliese12b ? undefined : lifeOnLand(described),
     testWorld: gliese12b,
     fixedSeaLevel: gliese12b,
     slopeRock: gliese12b ? 0.28 : undefined,

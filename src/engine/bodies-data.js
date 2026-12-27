@@ -194,7 +194,8 @@ export const BODIES = [
     // network of double ridges, stained darker than the ice they cut through.
     fractureFreq: 120,
     fractureOctaves: 5,
-    fractureDepth: 0.05,
+    // The real ridges are a few hundred metres high and kilometres wide.
+    fractureDepth: 0.012,
     fractureWidth: 0.07,
     fractureTint: -0.22,
     iceLatitude: 0.15,
@@ -272,6 +273,9 @@ export const BODIES = [
     roughness: 0.08,
     photometry: 0.3,
     albedoBoost: 1.3,
+    // The map was taken in infrared, through the haze, and is grey. On the
+    // ground it is orange-brown, as Huygens found it.
+    albedoTint: [0.56, 0.36, 0.18],
     cloudTint: [0.95, 0.66, 0.32],
     atmosphere: { height: 0.06, density: 2.2, tint: [0.92, 0.68, 0.35], overcast: 0.85 },
     iceLatitude: 0.78,

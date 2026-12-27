@@ -1,5 +1,5 @@
 import { CLOUD_SHADOW_GLSL, createVolumeClouds } from './volume-clouds.js';
-import { biomeMaterialUniforms, BIOME_MATERIAL_GLSL } from './biome-materials.js';
+import { GROUND_LIFE_GLSL, GROUND_PHOTO_GLSL, groundPhotoUniforms } from './ground-photos.js';
 import { SurfaceScatter } from './surface-scatter.js';
 import { SkyRadianceCache, SKY_WEATHER_GLSL } from './sky-radiance-cache.js';
 import { TEST_WORLD_GLSL } from './test-world.js';
@@ -733,6 +733,19 @@ const FILTER_GLSL = /* glsl */ `
   }
 `;
 
+/**
+ * The ground is built smooth below this scale, in km. Legs meet hills and
+ * hollows; pits and lumps a stride across only jolt the view, so those are left
+ * to the ground's photographs, which show them without anyone tripping on them.
+ */
+const SMOOTH_GROUND_KM = 0.007;
+// Finer than any relief that is drawn, in radians of the sphere.
+const STANDING_PIXEL_ANGLE = 1e-9;
+/** The same for the shading, or it would draw dips that are not there. */
+const SMOOTH_SHADE_KM = 0.003;
+/** Smallest quad worth drawing on ground that smooth. */
+const FINEST_QUAD_KM = 0.0025;
+
 const HEIGHT_GLSL = /* glsl */ `
   ${FILTER_GLSL}
 
@@ -791,7 +804,7 @@ const HEIGHT_GLSL = /* glsl */ `
     // small to draw, and as the camera moved and the detail faded in and out the
     // ground would visibly reshape itself underfoot. That relief is left to the
     // fragment stage, which shades it per pixel.
-    float h = demHeight(d, pixelAngle) * uDemStrength + proceduralHeight(d, pixelAngle * 5.0);
+    float h = demHeight(d, pixelAngle) * uDemStrength + proceduralHeight(d, max(pixelAngle * 5.0, ${SMOOTH_GROUND_KM.toFixed(5)} / uRadius));
     // A sea is drawn by flooding the terrain rather than by laying a second
     // sphere over it: below the waterline the drawn surface is the waterline.
     // Doing it here rather than only in the fragment stage is what makes the
@@ -846,8 +859,9 @@ const VERTEX = /* glsl */ `
   varying vec3 vLocal;
   varying vec3 vRel;
 
-  uniform vec3 uAnchor;
-  uniform vec3 uCameraRel;
+  attribute vec3 iBase;
+  // From the camera to the point iBase is measured from.
+  uniform vec3 uBaseShift;
   uniform mat3 uViewRotation;
 
   ${SURFACE_UNIFORMS_GLSL}
@@ -914,14 +928,21 @@ const VERTEX = /* glsl */ `
     vHeight = height;
     vLocal = local;
 
-    // Relative to the eye through an anchor near it rather than through the
-    // model-view matrix. A position a planet's radius long has about half a
-    // metre of precision in single float, and the matrix route spends that on
-    // a difference that changes as the camera moves, so standing on the ground
-    // it shook by that much with every step. Subtracting the anchor first is
-    // exact (the two are within a few hundred km of each other), and what is
-    // left over to subtract is small enough to carry to the millimetre.
-    vec3 rel = (local - uAnchor) - uCameraRel;
+    // Relative to the eye by way of the patch's own corner. A position a
+    // planet's radius long has about half a metre of precision in single float,
+    // which as a vertex height is a pit or a bump at every step. So the corner
+    // arrives already measured from near the camera, and only the way from the
+    // corner to this vertex is worked out here: the difference of the two unit
+    // vectors, written so that nothing large is ever subtracted.
+    vec3 along = warped.x * iRight + warped.y * iUp;
+    float l0 = length(iOrigin);
+    float l1 = length(cube);
+    vec3 turn = along / l1 - iOrigin * ((2.0 * dot(iOrigin, along) + dot(along, along)) / (l0 * l1 * (l0 + l1)));
+    vec3 rel = iBase + uBaseShift + (uRadius * turn + dir * height) * uAxisScale;
+    if (uTidal > 0.001) {
+      float c = dot(dir, uTideDir);
+      rel += dir * (uRadius * uTidal * (3.0 * c * c - 1.0));
+    }
     vRel = rel;
     gl_Position = projectionMatrix * vec4(uViewRotation * rel, 1.0);
 
@@ -968,7 +989,7 @@ const FRAGMENT = /* glsl */ `
   uniform vec3 uSunColour;
   uniform float uSunIntensity;
   uniform vec3 uCameraLocal;      // body frame, km
-  uniform float uAlbedoBoost;
+  uniform vec3 uAlbedoBoost;
   uniform float uPhotometry;      // 0 = lambert, 1 = Lommel-Seeliger regolith
   uniform vec3 uAtmosphereTint;
   uniform float uAtmosphereDensity;
@@ -1197,6 +1218,7 @@ uniform float uWaveTime;
   }
 
   uniform float uNaturalSurface;
+  ${GROUND_LIFE_GLSL}
   vec3 proceduralAlbedo(vec3 dir, float pixelAngle) {
     if (uBanding > 0.001) return zonalAlbedo(dir, pixelAngle);
 
@@ -1257,6 +1279,13 @@ uniform float uWaveTime;
       minerals=mix(minerals,uPaletteC,smoothstep(-.05,.6,veins)*.45);
       colour=mix(colour,minerals,.75)*(.92+.12*veins);
 
+    }
+    if (uGroundLife > 0.0) {
+      // Things grow over the richer half of the land and thin out toward the
+      // poles, leaving the rest bare.
+      float rich = 1.0 - smoothstep(0.42, 0.62, province + (mottle - 0.5) * 0.35 + strata * 0.3);
+      gGrown = uGroundLife * rich * (1.0 - smoothstep(0.7, 0.92, abs(dir.y)));
+      colour = mix(colour, uLifeTint * (0.8 + 0.5 * mottle + strata * 0.5), gGrown * 0.85);
     }
     return colour;
   }
@@ -1405,7 +1434,7 @@ uniform float uWaveTime;
     return normalize((dir - tangential) / uAxisScale);
   }
 
-  ${BIOME_MATERIAL_GLSL}
+  ${GROUND_PHOTO_GLSL}
 
   void main() {
     #include <logdepthbuf_fragment>
@@ -1429,8 +1458,9 @@ uniform float uWaveTime;
     // The cache is isotropic, so it is read at the mean of the footprint's two
     // sides: the long one alone blurs the ground, the short one aliases it.
     float footprint = (length(vRel) / uRadius) / uPixelsPerRadian * sqrt(footprintScale);
+    float smoothest = ${SMOOTH_SHADE_KM.toFixed(5)} / uRadius * uPhotoReady * min(dot(uGroundKind, vec4(4.0)), 1.0);
     vec3 normal = surfaceNormal(
-      dir, pixelAngle, footprint, craterShadow, craterMarks, fractureDepth, groundKm);
+      dir, max(pixelAngle, smoothest), max(footprint, smoothest), craterShadow, craterMarks, fractureDepth, groundKm);
     if (uTestWorld > 0.5 && uCacheOn < 0.5) {
       // At orbital footprints use the band-limited elevation for coverage as
       // well as colour: subpixel islands must not alternate land/water pixels.
@@ -1466,15 +1496,20 @@ uniform float uWaveTime;
     vec3 terrainNormal = normal;
     float terrainSteep = 1.0 - max(dot(normal, dir), 0.0);
     float detailShade = 1.0;
-    float photoWeight = uTestWorld > 0.5 ? max(max(testRegion(dir,0),testRegion(dir,1)),max(testRegion(dir,2),testRegion(dir,6)))
-      * uBiomeReady * (1.0-smoothstep(.08,.32,terrainSteep)) * (1.0-smoothstep(80.0,250.0,length(vRel)*1000.0)) : 0.0;
-    if (uRockDensity > 0.001 && photoWeight < 0.999) {
-      // The mean of the footprint's two sides rather than its long one: fading
-      // on the long side clears the stones off the ground twenty metres out.
-      float footprintM = length(vRel) * 1000.0 / uPixelsPerRadian * sqrt(footprintScale);
-      if (footprintM < mix(200.0, 1200.0, uGroundRelief)) {
-        float sea = uHasOcean > 0.5 ? wrapTexture(uOceanMap, uv).r : wet;
-        detailShade = groundDetail(dir, (uCameraRel + vRel) * 1000.0, vHeight * 1000.0, footprintM, (1.0 - sea) * (1.0 - vSkirt), view, normal);
+    // The mean of the footprint's two sides rather than its long one: fading
+    // on the long side clears the stones off the ground twenty metres out.
+    float footprintM = length(vRel) * 1000.0 / uPixelsPerRadian * sqrt(footprintScale);
+    // Close to, the ground is photographs; the older layers carry on from where
+    // those blur out, so no pixel pays for both.
+    float photo = 0.0;
+    if (uRockDensity > 0.001 && footprintM < mix(200.0, 1200.0, uGroundRelief)) {
+      float dry = (1.0 - (uHasOcean > 0.5 ? wrapTexture(uOceanMap, uv).r : wet)) * (1.0 - vSkirt);
+      photo = photoCover(footprintM, dry);
+      // The shadow walk is stepped too coarsely for hollows a stride across and
+      // draws them as ink blots. The photographs have their own shading there.
+      craterShadow *= 1.0 - 0.8 * photo;
+      if (photo < 0.99) {
+        detailShade = groundDetail(dir, (uCameraRel + vRel) * 1000.0, vHeight * 1000.0, footprintM, dry * (1.0 - photo), view, normal);
       }
     }
 
@@ -1585,8 +1620,21 @@ uniform float uWaveTime;
       albedo = mix(albedo, mix(shelf, uSeaDeep, deep), wet);
     }
 
-    if (uTestWorld > 0.5 && wet < 0.01)
-      biomeMaterial(dir,(uCameraRel+vRel)*1000.0,vHeight,terrainSteep,terrainNormal,albedo,normal,detailShade);
+    if (photo > 0.01) {
+      if (uTestWorld > 0.5) gGrown = max(testRegion(dir, 1), testRegion(dir, 6));
+      else if (uHasColourMap > 0.5) {
+        // On a mapped world, where the map is green.
+        gGrown = uGroundLife * smoothstep(1.0, 1.25, albedo.g / max(albedo.b, 1e-4)) * smoothstep(0.86, 1.0, albedo.g / max(albedo.r, 1e-4));
+      }
+      // A cliff as it is drawn can be steeper than its smoothed normal says.
+      // Only a cliff: on gentler ground the mesh's own triangles would show.
+      vec3 facet = normalize(cross(dFdx(vRel), dFdy(vRel)));
+      facet *= sign(dot(facet, dir));
+      float cliffy = smoothstep(0.3, 0.5, 1.0 - dot(facet, dir));
+      float lie = max(terrainSteep, cliffy);
+      facet = normalize(mix(normal, facet, cliffy));
+      groundPhotos(dir, (uCameraRel + vRel) * 1000.0, vHeight * 1000.0, lie, -depthKm, facet, photo, albedo, normal);
+    }
 
     // Apply grain and crevice contrast AFTER broad geological colour mixing.
     albedo *= mix(1.0, detailShade, uGroundRelief);
@@ -2048,6 +2096,9 @@ const SKY_COMMON = /* glsl */ `
   // How far the land rises above the ground under the camera.
   uniform float uReliefKm;
 
+  // Height of the camera above uRadius, worked out in doubles.
+  uniform float uEyeKm;
+
   varying vec3 vLocal;
   bool gSkyward;
 
@@ -2059,6 +2110,24 @@ const SKY_COMMON = /* glsl */ `
     if (disc < 0.0) return vec2(1.0, -1.0);
     float s = sqrt(disc);
     return vec2(-b - s, -b + s);
+  }
+
+  /**
+   * The same for a ray from the camera, against the sphere rise above uRadius.
+   * From two metres up, squaring a planet's radius in single float loses the
+   * two metres: the ray missed the ground at your feet, and its whole length
+   * of haze was drawn over it. Heights are kept as heights here, and the
+   * nearer root is taken by division rather than as a difference.
+   */
+  vec2 eyeSpan(vec3 o, vec3 d, float rise) {
+    float b = dot(o, d);
+    float over = uEyeKm - rise;
+    float c = over * (over + 2.0 * (uRadius + rise));
+    float disc = b * b - c;
+    if (disc < 0.0) return vec2(1.0, -1.0);
+    float s = sqrt(disc);
+    if (b < 0.0) return vec2(c / (s - b), s - b);
+    return vec2(-b - s, b + s > 0.0 ? -c / (b + s) : 0.0);
   }
 
   /**
@@ -2114,13 +2183,31 @@ const SKY_COMMON = /* glsl */ `
     origin = uCameraLocal * stretch;
     ray = normalize((surface - uCameraLocal) * stretch);
 
+    if (uOnGround < 0.5 && uFogMix < 0.5) {
+      // No land was drawn on this pixel, so nothing stops the ray. Where the
+      // country beyond lies lower than the ground here, there is a strip below
+      // the smooth horizon with no land in it, and ending the ray on a sphere
+      // that is not there left it black. It takes the sky at the horizon.
+      float r = length(origin);
+      float over = uEyeKm - uGroundKm;
+      if (over < 20.0) {
+        vec3 up = origin / r;
+        float dip = sqrt(max(over, 0.0) * (2.0 * uRadius + uEyeKm + uGroundKm)) / r;
+        float sink = -dip + 1e-4;
+        float rise = dot(ray, up);
+        if (rise < sink) {
+          vec3 level = ray - up * rise;
+          ray = normalize(normalize(level + vec3(1e-9)) * sqrt(1.0 - sink * sink) + up * sink);
+        }
+      }
+    }
     vec2 shell = sphereSpan(origin, ray, uShellRadius);
     if (shell.y <= 0.0) return false;
     near = max(shell.x, 0.0);
     float far = shell.y;
     gSkyward = true;
     // Stop at the ground: air beyond it is not on this ray.
-    vec2 ground = sphereSpan(origin, ray, uRadius + uGroundKm);
+    vec2 ground = eyeSpan(origin, ray, uGroundKm);
     if (ground.x > 0.0 && ground.y > ground.x) {
       far = min(far, ground.x);
       gSkyward = false;
@@ -2129,7 +2216,7 @@ const SKY_COMMON = /* glsl */ `
         // angle away, far beyond the smooth ground's horizon a few km off. Going
         // by the angle grows the haze smoothly up to the ridge line instead of
         // jumping within a pixel of the tangent.
-        vec2 top = sphereSpan(origin, ray, uRadius + max(uGroundKm, 0.0) + uReliefKm);
+        vec2 top = eyeSpan(origin, ray, max(uGroundKm, 0.0) + uReliefKm);
         float below = max(-dot(ray, normalize(origin)), 1e-4);
         float reach = min(uReliefKm * 0.06 / below, top.y);
         if (top.x <= 0.0) far = min(shell.y, max(ground.x, reach));
@@ -2138,7 +2225,7 @@ const SKY_COMMON = /* glsl */ `
       // Over the local horizon but still into the lower ground: that is the
       // distant terrain, and ending at the tangent point joins it to the near
       // ground with no seam where the ray stops hitting the sphere above.
-      vec2 base = sphereSpan(origin, ray, uRadius);
+      vec2 base = eyeSpan(origin, ray, 0.0);
       if (base.x > 0.0 && base.y > base.x) far = min(far, max(-dot(origin, ray), near));
     }
     if (uOnGround > 0.5 && gSkyward) {
@@ -2146,14 +2233,14 @@ const SKY_COMMON = /* glsl */ `
       // met it by the time it climbs above the highest land. Run on to the top
       // of the air instead and the ridge takes the whole sky's colour, a flat
       // pale wall standing on the horizon.
-      vec2 top = sphereSpan(origin, ray, uRadius + max(uGroundKm, 0.0) + uReliefKm);
+      vec2 top = eyeSpan(origin, ray, max(uGroundKm, 0.0) + uReliefKm);
       if (top.x <= 0.0 && top.y > near) {
         far = min(far, top.y);
         gSkyward = false;
       }
     }
     if (uFogMix > 0.5) {
-      vec2 top = sphereSpan(origin, ray, uRadius + max(uGroundKm, 0.0) + uReliefKm);
+      vec2 top = eyeSpan(origin, ray, max(uGroundKm, 0.0) + uReliefKm);
       if (top.x <= 0.0) far = min(shell.y, top.y);
       gSkyward = false;
     }
@@ -2422,10 +2509,11 @@ export class Planet {
 
     this.sphere = new CubeSphere({
       resolution: spec.patchResolution ?? 24,
-      // Deep enough for quads under a metre on an Earth-sized world, which is
-      // what standing on the ground needs; anchored rendering is what makes
-      // positions that fine hold still.
-      maxLevel: spec.maxLevel ?? 19,
+      // As deep as it takes for quads of a couple of metres and no deeper. The
+      // land is smooth below that (see SMOOTH_GROUND_KM), so finer ones would
+      // only cost time.
+      maxLevel: Math.min(spec.maxLevel ?? 19, Math.max(Math.ceil(Math.log2(
+        (this.radius * Math.PI * 0.5) / ((spec.patchResolution ?? 24) * FINEST_QUAD_KM))), 3)),
       maxPatches: spec.maxPatches ?? DEFAULT_MAX_PATCHES,
       pixelsPerQuad: spec.pixelsPerQuad ?? 10,
     });
@@ -2493,7 +2581,7 @@ export class Planet {
         uSunColour: { value: new Color(1, 0.97, 0.92) },
         uSunIntensity: { value: 1 },
         uCameraLocal: { value: new Vector3() },
-        uAlbedoBoost: { value: spec.albedoBoost ?? 1 },
+        uAlbedoBoost: { value: new Vector3(...(spec.albedoTint ?? [1, 1, 1])).multiplyScalar(spec.albedoBoost ?? 1) },
         uPhotometry: { value: spec.photometry ?? 1 },
         uAtmosphereTint: { value: new Color(...(spec.atmosphere?.tint ?? [0.35, 0.55, 1])) },
         uAtmosphereDensity: { value: spec.atmosphere ? spec.atmosphere.density : 0 },
@@ -2608,6 +2696,7 @@ export class Planet {
         uShineColour: { value: new Color(1.0, 0.88, 0.72) },
         uShine: { value: 0 },
         uAnchor: { value: new Vector3() },
+        uBaseShift: { value: new Vector3() },
         uCameraRel: { value: new Vector3() },
         uViewRotation: { value: new Matrix3() },
         uDetailCell: { value: new Int32Array(3) },
@@ -2625,7 +2714,14 @@ export class Planet {
         uTestWorld: { value: spec.testWorld ? 1 : 0 },
         uGroundRelief: { value: spec.groundRelief ?? 0 },
         ...groundTextureUniforms(),
-        ...biomeMaterialUniforms(spec.testWorld),
+        ...groundPhotoUniforms(spec),
+        // Replaced where the world has a terrain cache. Every world shares one
+        // shader, and a sampler nobody sets is skipped when texture slots are
+        // handed out, which would put the photograph arrays where the last
+        // world had an ordinary texture, and nothing would be drawn.
+        uCacheOn: { value: 0 },
+        uCacheHeight: { value: null },
+        uCacheSlope: { value: null },
       },
       vertexShader: VERTEX,
       fragmentShader: FRAGMENT,
@@ -2674,6 +2770,7 @@ export class Planet {
         this._placeGroundMap(anchor);
       }
       cameraRel.subVectors(eye, anchor);
+      this.material.uniforms.uBaseShift.value.subVectors(this.sphere.base, eye);
       modelView.multiplyMatrices(camera.matrixWorldInverse, this.mesh.matrixWorld);
       viewRotation.setFromMatrix4(modelView);
       this.terrainCache?.update(_renderer, eye);
@@ -2776,6 +2873,7 @@ export class Planet {
       uRadius: { value: this.radius },
       uShellRadius: { value: shellRadius },
       uGroundKm: { value: 0 },
+      uEyeKm: { value: 0 },
       uFlattening: { value: spec.flattening ?? 0 },
       uRayleigh: {
         value: new Vector3(
@@ -2999,6 +3097,20 @@ export class Planet {
     return out;
   }
 
+  /**
+   * Height at one spot with all the relief someone standing there would see.
+   * groundHeightsKm leaves out what is too small to see from where the camera is
+   * now, which from orbit is every small crater, so it cannot say where to land.
+   */
+  standingHeightKm(renderer, dir) {
+    const angle = this._ensureProbeMaterial().uniforms.uProbePixelAngle;
+    const before = angle.value;
+    angle.value = STANDING_PIXEL_ANGLE;
+    const height = this.groundHeightsKm(renderer, [dir])[0];
+    angle.value = before;
+    return height;
+  }
+
   _ensureProbeMaterial() {
     this._probeMaterial ??= new ShaderMaterial({
       // The same uniform objects, not copies: the probe has to answer for the
@@ -3161,6 +3273,12 @@ export class Planet {
     u.uMapFrac.value.set(wrap(offset.dot(map.t)), wrap(offset.dot(map.b)), wrap(offset.dot(map.n)));
   }
 
+  /** Height of a point above this body's own figure, squash included, in km. */
+  _eyeKm(cameraLocal) {
+    const flatten = Math.max(1 - (this.skyUniforms?.uFlattening?.value ?? 0), 0.5);
+    return Math.hypot(cameraLocal.x, cameraLocal.y / flatten, cameraLocal.z) - this.radius;
+  }
+
   /**
    * Down among the land the haze over it is laid on by the land's true
    * distance, which the terrain writes into alpha; from higher up the sky's
@@ -3169,7 +3287,10 @@ export class Planet {
    */
   _hazeOverGround(inside, cameraLocal, groundKm) {
     const s = this.skyUniforms;
-    const altitude = cameraLocal.length() - this.radius;
+    // Above the figure, not the sphere: a flattened world's surface lies tens of
+    // kilometres inside the sphere near its poles, and measured from that the
+    // air there came out thousands of times too thick.
+    const altitude = this._eyeKm(cameraLocal);
     const fog = inside && altitude - Math.max(groundKm, 0) < LOW_HAZE_KM;
     // Half again over the single-scattering extinction: the light scattered
     // more than once that brightens the sky dome hazes the land too.
@@ -3314,6 +3435,7 @@ export class Planet {
         // reference sphere's, as it is from outside.
         const fade = clamp(1 - distance / Math.max(Math.abs(groundKm) * 100, 1), 0, 1);
         s.uGroundKm.value = groundKm * fade;
+        s.uEyeKm.value = this._eyeKm(cameraLocal);
         const light = this.skyInscatterMaterial.uniforms;
         light.uWeatherTime.value = performance.now() / 1000;
         const thickness = Math.max(a.uShellRadius.value - this.radius, 1e-3);
@@ -3331,6 +3453,7 @@ export class Planet {
     this.sphere.cullRadius = 1 + groundKm / this.radius;
     this.sphere.cullRelief = Math.min(12, this.radius * 0.05) / this.radius;
     const count = this.sphere.update(scaled, pixelsPerRadian, viewLocal ?? null, coneCos ?? -1);
+    this.sphere.place(cameraLocal, this.radius, u.uAxisScale.value);
     this.patchHeights.assign(scaled, pixelsPerRadian);
     return count;
   }

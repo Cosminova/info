@@ -69,9 +69,29 @@ export class WalkSupport {
     return Number.isFinite(h) ? Math.max(h, sea > 0 ? sea : -Infinity) + 0.0006 : null;
   }
 
+  /**
+   * The highest drawn ground within a short step of `dir`, or null. On a steep
+   * slope the ground beside you is well above the ground under you, and an eye
+   * that has only cleared the latter is inside the hill.
+   */
+  highestAround(dir, metres = 0.7) {
+    if (!this.tile?.heights) return null;
+    const reach = metres / 1000 / this.planet.radius;
+    const east = new Vector3(0, 1, 0).cross(dir);
+    if (east.lengthSq() < 1e-6) east.set(1, 0, 0);
+    east.normalize();
+    const north = new Vector3().crossVectors(dir, east);
+    let top = null;
+    for (const [x, y] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const h = this.height(this.tile, dir.clone().addScaledVector(east, x * reach).addScaledVector(north, y * reach).normalize());
+      if (h !== null && (top === null || h > top)) top = h;
+    }
+    return top;
+  }
+
   floor(dir, bootstrap = false) {
     let h = this.height(this.tile, dir);
-    if (h !== null && performance.now() - this.tile.at < 350) return h;
+    if (h !== null && performance.now() - this.tile.at < 160) return h;
     if (!this.pending) {
       const tile = this.describe(dir);
       // A landing can begin while the sphere still has orbital patches. Their
