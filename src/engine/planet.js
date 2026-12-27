@@ -1093,6 +1093,8 @@ const FRAGMENT = /* glsl */ `
   uniform float uCloudCover;
 uniform float uOvercast;
 uniform float uOvercastSeen;
+// Runs only while the camera is down near the ground, so from space lava holds still.
+uniform float uLavaTime;
 uniform float uWaveTime;
   uniform float uCloudFreq;
   uniform float uCloudHeight;
@@ -1568,7 +1570,7 @@ uniform float uWaveTime;
       vec3 hp = dir * uPaletteFreq * 5.0 + uSurfaceSeed;
       int fineness = int(clamp(log2(0.35 / max(pixelAngle * uPaletteFreq * 5.0, 1e-8)), 2.0, 5.0));
       // The whole field stirs: slow enough that a pool stays where it was.
-      vec3 stir = fbmd(dir * uPaletteFreq * 2.0 + vec3(0.0, uWaveTime * 0.02, uSurfaceSeed), 2, 2.1, 0.5).yzw;
+      vec3 stir = fbmd(dir * uPaletteFreq * 2.0 + vec3(0.0, uLavaTime * 0.02, uSurfaceSeed), 2, 2.1, 0.5).yzw;
       crust = fbmd(hp + stir * 0.05, fineness, 2.2, 0.55).x;
       if (uMolten.z > 0.5) {
         // Rafts of dark crust, breaking up and thinning out toward the point
@@ -2147,7 +2149,7 @@ uniform float uWaveTime;
       colour += lavaColour(cracked) * cracked * power * 1.4;
       if (melt > 0.002) {
         float ropes;
-        float bare = lavaSurface(dir, uDetailFrac + (uCameraRel + vRel) * 1000.0, footprintM * pow(footprintScale, 0.4), uWaveTime, ropes);
+        float bare = lavaSurface(dir, uDetailFrac + (uCameraRel + vRel) * 1000.0, footprintM * pow(footprintScale, 0.4), uLavaTime, ropes);
         bare = clamp(bare * (0.5 + 0.55 * hot) * (0.8 + 0.8 * ropes), 0.0, 1.0);
         // Cooled crust: near black, with a sheen where it has wrinkled.
         vec3 skin = vec3(0.028, 0.024, 0.024) * (0.7 + 0.9 * ropes) * (sunlight * lit + 0.12) * uSunIntensity;
@@ -2739,6 +2741,9 @@ function groundProbe() {
 
 let nextStencilRef = 0;
 
+/** Height over which lava is seen to flow. Above it the flow is too slow for its size to show. */
+const LAVA_STILL_KM = 6;
+
 export class Planet {
   /**
    * @param {object} spec see BODIES in bodies-data.js
@@ -2921,6 +2926,7 @@ export class Planet {
         uOvercast: { value: spec.atmosphere?.overcast ?? 0 },
         uOvercastSeen: { value: 1 },
         uWaveTime: { value: 0 },
+        uLavaTime: { value: 0 },
         uWaves: { value: 1 },
         uSeaEast: { value: new Vector3(1, 0, 0) },
         uSeaNorth: { value: new Vector3(0, 1, 0) },
@@ -3622,7 +3628,13 @@ export class Planet {
     u.uSunDir.value.copy(sunLocal);
     // Wall-clock, not simulation time: waves at a thousand-times time rate are
     // a blur, and paused time should not freeze the sea.
-    u.uWaveTime.value = (performance.now() / 1000) % 3600;
+    const clock = performance.now() / 1000;
+    u.uWaveTime.value = clock % 3600;
+    if (this.spec.molten?.[0] > 0) {
+      const lavaNear = clamp((LAVA_STILL_KM - (cameraLocal.length() - this.radius)) / (LAVA_STILL_KM * 0.7), 0, 1);
+      u.uLavaTime.value = (u.uLavaTime.value + Math.min(clock - (this._lavaAt ?? clock), 0.1) * lavaNear) % 3600;
+      this._lavaAt = clock;
+    }
     if (sunColour) u.uSunColour.value.copy(sunColour);
     if (sunIntensity !== undefined) u.uSunIntensity.value = sunIntensity;
     if (sunAngular !== undefined) u.uSunAngular.value = sunAngular;
