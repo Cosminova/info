@@ -788,5 +788,7 @@ export function describePlanet(entry, { starTeff, aAu } = {}) {
     // Whichever way the planet ended up, its axis and rotation are unmeasured.
     tiltDeg: random() * 45,
     rotationHours: gaseous ? 8 + random() * 12 : 12 + random() * 60,
+    // What is known of a world rather than drawn from its name.
+    ...entry.nature,
   };
 }

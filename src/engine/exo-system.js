@@ -241,6 +241,7 @@ function hostPosition(system) {
 }
 
 function ringedWorld(spec, name) {
+  if (spec.rings === false) return false;
   const roll = hashAngle(`${name}:rings`);
   return (spec.banding && spec.aAu > 0.6 && roll < Math.PI * 1.1)
     || (!spec.banding && spec.aAu > 0.3 && roll < Math.PI * 0.16);
@@ -270,7 +271,7 @@ export function previewSpec(system, key) {
     if (!own && !moon) continue;
     const aAu = entry.aAu ?? (entry.periodDays ? Math.cbrt((entry.periodDays / 365.25) ** 2 * (system.massSol || 1)) : 0.5);
     const described = describePlanet(entry, { starTeff: system.teff, aAu: entry.aAu });
-    const spec = { ...specFromPlanet(entry, described, `star:${system.host}`), ...PORTRAITS[entry.name], aAu };
+    const spec = { ...specFromPlanet(entry, described, `star:${system.host}`), ...PORTRAITS[entry.name], ...entry.portrait, aAu };
     if (moon) return { spec: moonSpecOf(system, moon, spec), ringName: null };
     return { spec, ringName: ringedWorld(spec, entry.name) ? entry.name : null };
   }
@@ -294,8 +295,8 @@ export class ExoSystem {
     // in Earth-equivalents: an M dwarf's habitable zone sits far closer in than
     // a Sun's, and lighting the planets as if every host were the Sun blows
     // every close orbit to white.
-    this.luminositySol = ((system.radiusSol || 1) ** 2) * ((teff / 5772) ** 4);
-    this.star = bodyFor({ cls: system.starClass, teff, radiusSol: system.radiusSol || 1, massSol: system.massSol || 1, close: true }, system.host ?? '');
+    this.luminositySol = system.luminositySol ?? ((system.radiusSol || 1) ** 2) * ((teff / 5772) ** 4);
+    this.star = bodyFor({ cls: system.starClass, teff, radiusSol: system.radiusSol || 1, massSol: system.massSol || 1, close: true, look: system.holeLook }, system.host ?? '');
     this.star.group.name = this.key;
     this.companion = companionFor(system, teff);
     if(this.companion){
@@ -326,7 +327,7 @@ export class ExoSystem {
       if (!entry.aAu && !entry.periodDays) continue;
       const described = describePlanet(entry, { starTeff: system.teff, aAu: entry.aAu });
       const centre = this.centres[entry.orbits] ?? (this.companion?.close ? this.centres.AB : this.centres.A);
-      const spec = { ...specFromPlanet(entry, described, centre.key), ...PORTRAITS[entry.name] };
+      const spec = { ...specFromPlanet(entry, described, centre.key), ...PORTRAITS[entry.name], ...entry.portrait };
       if (!spec.aAu) {
         spec.aAu = entry.periodDays ? Math.cbrt((entry.periodDays / 365.25) ** 2 * (system.massSol || 1)) : 0.5;
       }
@@ -540,6 +541,7 @@ export class ExoSystem {
 
   /** The invented hardware around this system. See proceduralCraft. */
   craftSpecs() {
+    if (this.system.film) return [];
     return proceduralCraft({
       host: this.system.host,
       bodies: [
@@ -690,7 +692,7 @@ function massShare(moonKm, planetKm) {
 
 function knownCompanion(system) {
   const peer=system.companionRecords?.[0];
-  const known = KNOWN_COMPANIONS[system.host] ?? (peer ? {
+  const known = KNOWN_COMPANIONS[system.host] ?? system.companionStar ?? (peer ? {
     name:peer.host,teff:peer.teff??5000,radiusSol:peer.radiusSol??.8,massSol:peer.massSol??.8,
     separationAu:Math.max(1,hostPosition(system).distanceTo(hostPosition(peer))/AU_KM),
   }:null);
@@ -706,7 +708,7 @@ function knownCompanion(system) {
     radiusSol: known.radiusSol,
     massSol: known.massSol,
     separationAu: known.separationAu,
-    periodDays: 365.25 * Math.sqrt(known.separationAu ** 3 / Math.max((system.massSol || 0.3) + known.massSol, 0.1)),
+    periodDays: known.periodDays ?? 365.25 * Math.sqrt(known.separationAu ** 3 / Math.max((system.massSol || 0.3) + known.massSol, 0.1)),
   };
   system.companionInfo = info;
   const twin = known.twin && {
@@ -731,8 +733,8 @@ function knownCompanion(system) {
     twin,
     separationKm: known.separationAu * AU_KM,
     luminositySol: known.radiusSol ** 2 * (known.teff / 5772) ** 4,
-    phase: random() * Math.PI * 2,
-    incl: (random() - 0.5) * 0.8,
+    phase: known.phase ?? random() * Math.PI * 2,
+    incl: known.incl ?? (random() - 0.5) * 0.8,
     local: new Vector3(),
     world: new Vector3(),
   };

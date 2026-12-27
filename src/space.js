@@ -58,6 +58,7 @@ import { DeepField } from './engine/deep-field.js';
 import { ExoSystem, exoKey, teffToBv } from './engine/exo-system.js';
 import { inventBlackHoleSystems, inventGalaxySystems } from './engine/generated.js';
 import { BlackHole, BLACK_HOLES, BLACK_HOLE_LAYER } from './engine/black-hole.js';
+import { GARGANTUA_SYSTEM } from './engine/gargantua.js';
 import {
   createDeepObjects, CLUSTER_LABELS, NEBULA_LABELS, NEUTRON_LABELS, NEUTRON_STARS,
   NEUTRON_STAR_RADIUS_KM, SKY,
@@ -885,6 +886,15 @@ for (const [host, ra, dec, distPc, massSol] of [
 ]) {
   registerInventedSystem({ host, ra, dec, distPc, massSol, teff: 3e4, radiusSol: 1.7e-5, starClass: 'neutron-star', planets: [] }, 'Neutron stars');
 }
+{
+  // Out where the film has it, unannounced: found by whoever looks for it.
+  const system = GARGANTUA_SYSTEM;
+  const key = `star:${system.host}`;
+  registerInventedSystem(system, system.host);
+  const dest = destByKey.get(key);
+  const spec = { key, massSol: system.massSol, ...system.holeLook, world: starWorld(dest) };
+  Object.assign(dest, { kind: 'black-hole', group: 'Black holes', spec, distPc: system.distPc });
+}
 const holeSystems = inventBlackHoleSystems([...blackHoles.values()]);
 for (const system of holeSystems) {
   registerInventedSystem(system, system.holeName);
@@ -1319,7 +1329,7 @@ function selectTarget(key, { fly = false, duration = 3200, mode = null, onArrive
       // outside it: the disk runs to 24 of them and the lensed image of its far
       // side to something like 40. Arriving at 18 puts the camera inside the
       // disk, looking at an orange fog.
-      : resolved.kind === 'black-hole' ? 95
+      : resolved.kind === 'black-hole' ? resolved.spec?.viewRs ?? 95
       : resolved.kind === 'nebula' ? 2.6
       : resolved.kind === 'cluster' ? 2.2
       : resolved.kind === 'neutron-star' ? 70
@@ -2097,8 +2107,11 @@ const TEMPORAL_UNTIL = 0.3;
  * view that does not turn with the world, like a cockpit.
  */
 function temporalBody() {
-  if (!temporalAllowed || state.riding || state.viewFromEarth || ship.active || holePass.enabled) return null;
+  if (!temporalAllowed || state.riding || state.viewFromEarth || ship.active) return null;
   const key = cameraFrame.key;
+  // A hole seen from space moves against the world in front of it; one that
+  // hangs in a world's sky as its sun is as still there as the clouds.
+  if (holePass.enabled && !(controls.mode === 'walk' && exoSystem?.star.hole && exoSystem.localOf(key))) return null;
   const surface = surfaceOf(key);
   if (!surface?.planet.group.visible) return null;
   const centre = surface.planet.group.position;
@@ -2189,8 +2202,9 @@ const holePass = new (class extends Pass {
     }
     for (const hole of holes) hole.mesh.visible = true;
     // Drawn over the bent light rather than bent with it: an orbit is a mark on
-    // the map, and through the lens a plain circle came out in knots.
-    if (orbitLines.group.visible) {
+    // the map, and through the lens a plain circle came out in knots. The ship
+    // is on this side of the lens, and was being bent round the hole ahead of it.
+    if (orbitLines.group.visible || ship.active) {
       camera.layers.set(LINES_LAYER);
       r.setRenderTarget(readBuffer);
       r.render(scene, camera);
@@ -2768,10 +2782,26 @@ function useWalkFrame(surface) {
 const veiled = new Set();
 /** How much of the night sky shows through the air, as of the last frame. */
 let skyClear = 1;
+const tmpHoleFront = new Vector3();
+/** The planet or moon of the loaded system the camera is closest to. */
+function nearestExoBody() {
+  let best = null;
+  let least = Infinity;
+  for (const item of [...exoSystem.planets, ...exoSystem.moons]) {
+    const km = item.planet.group.position.length() - item.spec.radiusKm;
+    if (km < least) {
+      least = km;
+      best = item;
+    }
+  }
+  return best;
+}
+
 function veilSky(day) {
   if (day) {
     for (const object of [...cosmos.underlay, ...cosmos.objects, ...deepField.objects, deepObjects.group, distantBodies.object,
-      ...[...blackHoles.values()].map((hole) => hole.group)]) {
+      // The hole a world goes round is its sun, and shows by day like one.
+      ...[...blackHoles].filter(([key]) => !exoSystem?.suns.some((sun) => sun.key === key)).map(([, hole]) => hole.group)]) {
       if (object.visible) {
         object.visible = false;
         veiled.add(object);
@@ -2839,8 +2869,12 @@ function walkOnGround(surface, key, now) {
   }
   if (Number.isFinite(floor)) {
     const dt = Math.min(Math.max((now - (walkSupport.last ?? now)) / 1000, 0), 0.25);
+    // Afloat on a great wave you rise and fall with it, on top of the ground's own height.
+    const swell = surface.planet.swellKm?.(controls.walkLocal) ?? 0;
+    controls.walkGroundKm -= walkSupport.swell ?? 0;
     const gap = floor - controls.walkGroundKm;
-    controls.walkGroundKm += gap > 0 ? gap : gap * Math.min(1, dt * 5);
+    controls.walkGroundKm += (gap > 0 ? gap : gap * Math.min(1, dt * 5)) + swell;
+    walkSupport.swell = swell;
   }
   walkSupport.last = now;
   cameraGround.key = key;
@@ -3370,6 +3404,20 @@ function updateNeighbourhood(now, lookOnly = false) {
     if (sunKm < 2000 * AU_KM) {
       ship.nearestName = 'Sun';
       ship.nearestKm = sunKm;
+    } else if (exoSystem && probe.distanceTo(exoSystem.position) < FILM_REACH_KM) {
+      // In a system, whichever of its bodies is closest.
+      let nearestKm = Infinity;
+      const near = (name, world, radius) => {
+        const km = Math.max(probe.distanceTo(world) - radius, 0);
+        if (km >= nearestKm) return;
+        nearestKm = km;
+        ship.nearestName = name;
+        // This far out a world position is only good to millions of km; close
+        // to, the distance the drive goes by is the exact one.
+        ship.nearestKm = km < 1e8 ? ship.surfaceKm : km;
+      };
+      for (const sun of exoSystem.suns) near(sun.name, sun.world, sun.star.radius);
+      for (const item of [...exoSystem.planets, ...exoSystem.moons]) if (item.world) near(item.spec.name, item.world, item.spec.radiusKm);
     } else if (best && best.distanceKm < 50 * PC_KM) {
       ship.nearestName = starName(best);
       ship.nearestKm = best.distanceKm;
@@ -3410,6 +3458,16 @@ function updateNeighbourhood(now, lookOnly = false) {
     if (!host || host.position.distanceTo(probe) > PC_KM) unloadExo();
   }
   updateHoles(probe);
+}
+
+/** How far from Gargantua the film's ships are flown, and how low the Endurance goes, km. */
+const FILM_REACH_KM = 3000 * AU_KM;
+const ENDURANCE_LOW_KM = 4000;
+
+/** Which of the film's ships to be in here: the big one in space, the small one down at a planet. */
+function filmShip(cam) {
+  if (!exoSystem?.system.film || cam.distanceTo(exoSystem.position) > FILM_REACH_KM) return null;
+  return ship.surfaceKm < ENDURANCE_LOW_KM * (ship.worn === 'ranger' ? 1.25 : 1) ? 'ranger' : 'endurance';
 }
 
 function setShip(enabled) {
@@ -4596,6 +4654,17 @@ function frame(now) {
       pixelRatio: drawRatio(),
       exposure: state.exposure,
     });
+    if (exoSystem?.key === key) {
+      const front = nearestExoBody();
+      const at = front && tmpHoleFront.copy(front.planet.group.position);
+      const away = at?.length() ?? 0;
+      hole.setFront(
+        at?.divideScalar(away).applyQuaternion(tmpQuaternionInverse(hole.group.quaternion)),
+        front ? Math.asin(Math.min(1, (front.spec.radiusKm * 1.012) / Math.max(away, 1))) : 0,
+        front ? Math.asin(Math.min(1, (front.spec.radiusKm * 0.999) / Math.max(away, 1))) : 0,
+        controls.mode === 'walk' || front && away < front.spec.radiusKm * 1.02 ? 1 - skyClear : 0,
+      );
+    }
   }
 
   deepObjects.update({
@@ -4693,6 +4762,7 @@ function frame(now) {
     else shipLightColour.setRGB(1, 0.98, 0.95);
     const peak = Math.max(shipLightColour.r, shipLightColour.g, shipLightColour.b, 1e-6);
     shipLightColour.multiplyScalar(1 / peak);
+    ship.wear(filmShip(cam));
     ship.frame({
       starRel: tmpShipLight.copy(lightPos).sub(cam),
       starColour: shipLightColour,
@@ -4737,6 +4807,12 @@ function frame(now) {
   if (orbitLines.group.visible) {
     const layer = holeDrawn ? LINES_LAYER : 0;
     orbitLines.group.traverse((line) => line.layers.set(layer));
+  }
+  const shipLayer = holeDrawn ? LINES_LAYER : 0;
+  if (ship.active && (ship.layer !== shipLayer || ship.layerFor !== ship.worn)) {
+    ship.layer = shipLayer;
+    ship.layerFor = ship.worn;
+    ship.group.traverse((part) => part.layers.set(shipLayer));
   }
   if (exoSystem) for (const item of exoSystem.planets) {
     if (item.planet.group.visible) {

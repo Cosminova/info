@@ -1007,6 +1007,7 @@ const VERTEX = /* glsl */ `
       float lift = (seaWaves(vec2(dot(m, uSeaEast), dot(m, uSeaNorth)), uWaveTime, quadM * 1.5).x - 0.8) * 0.3;
       rel += dir * lift * 0.001 * wetHere * uWaves * (1.0 - smoothstep(300.0, 900.0, length(rel) * 1000.0));
     }
+    if (uSwell.x > 0.0) rel += dir * greatSwell(uCameraRel + rel, length(rel)).x * wetHere;
     vRel = rel;
     gl_Position = projectionMatrix * vec4(uViewRotation * rel, 1.0);
 
@@ -1396,6 +1397,7 @@ uniform float uWaveTime;
   bool gDrowned = false;
   // How far this point stands proud of the ground round it, as a slope.
   float gStanding = 0.0;
+  vec2 gSwell = vec2(0.0);
   ${CLOUD_SHADOW_GLSL}
 
   /**
@@ -1613,6 +1615,10 @@ uniform float uWaveTime;
       // also what lets the sun glint hold together across it.
       normal = normalize(mix(normal, dir, wet));
       craterShadow *= 1.0 - wet;
+      if (uSwell.x > 0.0) {
+        gSwell = greatSwell(uCameraRel + vRel, length(vRel));
+        normal = normalize(normal - uSeaEast * gSwell.y * wet);
+      }
     }
 
     // Stones and soil underfoot, on dry ground and only where a pixel is small
@@ -1742,6 +1748,16 @@ uniform float uWaveTime;
       float deep = smoothstep(0.0, max(uSeaLevelKm * 0.35, 0.2), depthKm);
       vec3 shelf = mix(albedo * 0.55 + uSeaShallow * 0.6, uSeaShallow, 0.55);
       albedo = mix(albedo, mix(shelf, uSeaDeep, deep), wet);
+      if (uSwell.x > 0.0) {
+        // Spray torn off the crest, and foam drawn down the face in streaks.
+        vec3 on = uCameraRel + vRel;
+        float share = gSwell.x / uSwell.x;
+        vec2 streak = vec2(dot(on, uSeaNorth) * 9.0, dot(on, uSeaEast) * 1.6);
+        float torn = fbmd(vec3(streak, uWaveTime * 0.05), 5, 2.2, 0.6).x;
+        float white = smoothstep(0.62, 0.95, share + torn * 0.35) * 0.85
+          + smoothstep(0.1, 0.5, share) * smoothstep(0.1, 0.55, torn) * 0.3;
+        albedo = mix(albedo, vec3(0.62, 0.66, 0.67), clamp(white, 0.0, 0.9) * wet);
+      }
     }
 
     // Out to the horizon the land carries on in the colours it has underfoot.
@@ -1940,6 +1956,7 @@ uniform float uWaveTime;
       float waveVis = (1.0 - smoothstep(8.0, 40.0, footprintW)) * water * uWaves;
       vec3 waveNormal = normal;
       float crestFoam = 0.0;
+      vec3 still = normal;
       if (waveVis > 0.001) {
         vec3 m = (uCameraRel + vRel) * 1000.0;
         vec2 at = vec2(dot(m, uSeaEast), dot(m, uSeaNorth));
@@ -1958,7 +1975,7 @@ uniform float uWaveTime;
         }
         float rough = 0.62 + gust * 0.55;
         vec3 g = (uSeaEast * sea.y + uSeaNorth * sea.z) * rough;
-        waveNormal = normalize(dir - (g - dir * dot(g, dir)) * waveVis);
+        waveNormal = normalize(still - (g - dir * dot(g, dir)) * waveVis);
         float day = dayside * open;
         vec3 sunIn = uSunColour * uSunIntensity;
         float facing = clamp(dot(waveNormal, view), 0.0, 1.0);
@@ -2744,6 +2761,9 @@ let nextStencilRef = 0;
 /** Height over which lava is seen to flow. Above it the flow is too slow for its size to show. */
 const LAVA_STILL_KM = 6;
 
+/** How far along a great wave its crest takes to repeat, km: 2π over the shader's slowest bend. */
+const SWELL_BEND_KM = 2 * Math.PI / 0.20268;
+
 export class Planet {
   /**
    * @param {object} spec see BODIES in bodies-data.js
@@ -2930,6 +2950,8 @@ export class Planet {
         uWaves: { value: 1 },
         uSeaEast: { value: new Vector3(1, 0, 0) },
         uSeaNorth: { value: new Vector3(0, 1, 0) },
+        uSwell: { value: new Vector4() },
+        uSwellAt: { value: new Vector3(0, 1, 0) },
         uCloudFreq: { value: spec.cloudFreq ?? 3.1 },
         uCloudHeight: { value: spec.cloudHeight ?? 0.0022 },
         uCloudSeed: { value: spec.cloudSeed ?? seedFromKey(`${spec.key}-cloud`) },
@@ -3042,6 +3064,7 @@ export class Planet {
         uSeaNorth.value.crossVectors(uSeaEast.value, up);
         this._placeGroundMap(anchor);
       }
+      this._placeSwell(anchor, eye);
       cameraRel.subVectors(eye, anchor);
       this.material.uniforms.uBaseShift.value.subVectors(this.sphere.base, eye);
       modelView.multiplyMatrices(camera.matrixWorldInverse, this.mesh.matrixWorld);
@@ -3551,6 +3574,47 @@ export class Planet {
    * worked out here in doubles and wrapped to the period the textures repeat
    * over, so the shader only ever adds small numbers to it.
    */
+  /** Where the anchor stands in the pattern of great waves, worked out in doubles. */
+  _placeSwell(anchor, eye) {
+    const swell = this.spec.greatSwell;
+    if (!swell) return;
+    const u = this.material.uniforms;
+    const low = clamp((60 - (eye.length() - this.radius)) / 30, 0, 1);
+    u.uSwell.value.set(swell.heightKm * low, this._swellSpacing(), swell.frontKm, swell.backKm);
+    const { east, narrow, north } = this._swellPlace(anchor);
+    u.uSwellAt.value.set(east, narrow, north);
+  }
+
+  /** A whole number of waves round the equator. */
+  _swellSpacing() {
+    const round = 2 * Math.PI * this.radius;
+    return round / Math.max(1, Math.round(round / this.spec.greatSwell.spacingKm));
+  }
+
+  _swellPlace(at) {
+    const spacing = this._swellSpacing();
+    const r = at.length();
+    const narrow = Math.max(Math.hypot(at.x, at.z) / r, 0.05);
+    // uSeaEast is (-z, 0, x), the way this angle grows.
+    const run = Math.atan2(at.z, at.x) * this.radius - (performance.now() / 1000) * this.spec.greatSwell.speedKmS / narrow;
+    // The crest's shape repeats every 31 km.
+    const north = Math.asin(clamp(at.y / r, -1, 1)) * this.radius;
+    return { east: ((run % spacing) + spacing) % spacing, narrow, north: ((north % SWELL_BEND_KM) + SWELL_BEND_KM) % SWELL_BEND_KM };
+  }
+
+  /** How high the great waves lift the sea at a spot, km: the shader's own sum. */
+  swellKm(dir) {
+    const swell = this.spec.greatSwell;
+    if (!swell) return 0;
+    const spacing = this._swellSpacing();
+    const { east, narrow, north } = this._swellPlace(dir);
+    const bend = Math.sin(north * 0.20268) * 1.1 + Math.sin(north * 0.60805 + 1.3) * 0.3;
+    const t = (east + bend) / spacing + 0.5;
+    const d = (t - Math.floor(t) - 0.5) * spacing * narrow;
+    const x = d / (d > 0 ? swell.frontKm : swell.backKm);
+    return swell.heightKm * (0.8 + 0.2 * Math.sin(north * 0.40536 + 0.7)) / (1 + x * x * (1 + x * x));
+  }
+
   _placeGroundMap(anchor) {
     const u = this.material.uniforms;
     const map = (this._groundMap ??= { origin: null, t: new Vector3(), b: new Vector3(), n: new Vector3() });

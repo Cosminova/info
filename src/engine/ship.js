@@ -26,6 +26,7 @@ import {
   Vector2,
   Vector3,
 } from 'three';
+import { FILM_SHIPS } from './film-ships.js';
 import { PC_KM } from './units.js';
 
 /**
@@ -189,8 +190,12 @@ function buildModel() {
   cockpit.visible = false;
   root.add(cockpit);
 
+  // Everything but the cockpit in one place, so another hull can stand in for it.
+  const hullParts = new Group();
+  for (const child of [...root.children]) if (child !== cockpit) hullParts.add(child);
+  root.add(hullParts);
   root.scale.setScalar(M);
-  return { root, plumes, flare, plumeMat, canopy, cockpit, exterior: [body, spine, stripe, canopy] };
+  return { root, hullParts, lengthM: 30, plumes, flare, plumeMat, canopy, cockpit, exterior: [body, spine, stripe, canopy] };
 }
 
 /** Streaks that rush past in warp, which is the only way speed is visible in a void. */
@@ -307,6 +312,10 @@ export class Ship {
     this.group.add(model.root);
     this.group.visible = false;
     this.group.renderOrder = 6;
+    /** The film hull it wears near Gargantua, if any, and how long the ship is now. */
+    this.worn = null;
+    this.film = new Map();
+    this.lengthKm = SHIP_LENGTH_KM;
 
     this.sunLight = new DirectionalLight(0xffffff, 2.4);
     this.sunLight.target = new Object3D();
@@ -372,6 +381,21 @@ export class Ship {
     this._syncButtons();
   }
 
+  /** Puts on one of the hulls in film-ships.js, or takes it off again for null. */
+  wear(name) {
+    if (name === this.worn) return;
+    this.worn = name;
+    if (name && !this.film.has(name)) {
+      const built = FILM_SHIPS[name]();
+      built.root.scale.setScalar(M);
+      this.group.add(built.root);
+      this.film.set(name, built);
+    }
+    for (const [key, built] of this.film) built.root.visible = key === name;
+  }
+
+  get hull() { return this.film.get(this.worn) ?? this.model; }
+
   exit() {
     this.active = false;
     this.group.visible = false;
@@ -411,8 +435,9 @@ export class Ship {
   }
 
   _chaseOffset(q, out) {
-    const L = SHIP_LENGTH_KM;
-    return out.set(0, L * 0.62, -L * 2.35).applyQuaternion(q);
+    const L = this.lengthKm;
+    const [up, back] = this.hull.chase ?? [0.62, -2.35];
+    return out.set(0, L * up, L * back).applyQuaternion(q);
   }
 
   _cockpitOffset(q, out) {
@@ -428,6 +453,7 @@ export class Ship {
   /** The camera-controls pilot hook: runs in place of the roam keys. */
   step(dt, controls) {
     dt = Math.min(dt, 0.1);
+    this.lengthKm += (this.hull.lengthM * M - this.lengthKm) * (1 - Math.exp(-dt * 2.5));
     const key = (code) => controls.isInputDown(code);
     // The camera is authoritative between frames — the roam anchor can be
     // swapped under it — so the ship is re-derived from where the camera is.
@@ -472,7 +498,7 @@ export class Ship {
     // Never further in one frame than most of the way to the ground: whatever
     // the drive is doing, a planet is not something to pass through.
     let stepKm = this.speed * dt;
-    const guard = Math.max(this.surfaceKm * 0.45, SHIP_LENGTH_KM * 0.02);
+    const guard = Math.max(this.surfaceKm * 0.45, this.lengthKm * 0.02);
     if (Math.abs(stepKm) > guard) {
       stepKm = Math.sign(stepKm) * guard;
       this.speed = stepKm / dt;
@@ -496,7 +522,7 @@ export class Ship {
     } else {
       // Aim past the ship at a point ahead of it, so the ship sits in the lower
       // third and the reticle is where it is going.
-      this.viewForward.copy(Z).applyQuaternion(this.attitude).multiplyScalar(SHIP_LENGTH_KM * 7).sub(this._camRel).normalize();
+      this.viewForward.copy(Z).applyQuaternion(this.attitude).multiplyScalar(this.lengthKm * 7).sub(this._camRel).normalize();
       this.viewUp.copy(Y).applyQuaternion(this.cameraAttitude);
     }
   }
@@ -514,6 +540,17 @@ export class Ship {
     const cockpit = this.view === 'cockpit';
     for (const part of this.model.exterior) part.visible = !cockpit;
     this.model.cockpit.visible = cockpit;
+    this.model.hullParts.visible = !this.worn;
+    this.fill.color.setHex(0x6688aa);
+    this.fill.intensity = this.worn === 'endurance' ? 0.75 : 0.16;
+    const hull = this.hull;
+    if (this.worn) {
+      hull.root.visible = !cockpit;
+      // Mostly seen from its dark side, flying at the only light there is.
+      this.fill.color.setHex(0xb9a68c);
+      // The ring turns to give its crew weight.
+      if (hull.wheel) hull.wheel.rotation.z = (time * 0.22) % (Math.PI * 2);
+    }
 
     if (starRel) {
       _v.copy(starRel).sub(this.shipRel).normalize().applyQuaternion(_q.copy(this.attitude).invert());
@@ -525,8 +562,8 @@ export class Ship {
 
     const thrust = Math.max(this.throttle, 0);
     const len = 1.2 + thrust * 6 + this.warpLevel * 7 + (Math.sin(time * 37) * 0.25 + 0.25) * thrust;
-    for (const plume of this.model.plumes) plume.scale.set(1, 1, len);
-    this.model.plumeMat.opacity = 0.2 + 0.45 * thrust + 0.3 * this.warpLevel;
+    for (const plume of hull.plumes) plume.scale.set(1, 1, len);
+    hull.plumeMat.opacity = 0.2 + 0.45 * thrust + 0.3 * this.warpLevel;
 
     const { seeds, positions, geometry, material } = this.streaks;
     const fast = Math.max(this.warpLevel, Math.min(Math.abs(this.speed) / Math.max(this.cruiseSpeed() * 4, 1e-9), 1) * 0.5);

@@ -16,6 +16,7 @@ import {
   Sphere,
   SphereGeometry,
   Vector3,
+  Vector4,
 } from 'three';
 import { AU_KM, equatorialToEcliptic, PC_KM } from './units.js';
 import { equatorialToVector } from '../astro.js';
@@ -54,6 +55,7 @@ export const HOLE_PALETTES = {
   violet: { inner: [0.85, 0.9, 1.0], outer: [0.55, 0.2, 1.0], tint: 0.85, torus: [0.4, 0.15, 0.8] },
   magenta: { inner: [1.0, 0.85, 0.95], outer: [0.95, 0.15, 0.6], tint: 0.85 },
   cyan: { inner: [0.9, 1.0, 1.0], outer: [0.15, 0.6, 1.0], tint: 0.85, torus: [0.1, 0.35, 0.8] },
+  gargantua: { inner: [1.0, 0.9, 0.74], outer: [1.0, 0.56, 0.24], tint: 0.92 },
   sunset: { inner: [1.0, 0.95, 0.8], outer: [1.0, 0.3, 0.45], tint: 0.8, torus: [0.7, 0.15, 0.3] },
 };
 
@@ -135,7 +137,7 @@ export const BLACK_HOLES = [
 
   // Gravitational-wave mergers. The sky positions are the centres of wide
   // error regions, so these are where the remnants probably are.
-  { key: 'gw150914', name: 'GW150914 remnant', ra: 120.0, dec: -70.0, distPc: 4.4e8, massSol: 62, spin: 0.67, inclinationDeg: 30, jet: 0, palette: 'thermal', activity: 'Merger remnant', brightness: 0.05 },
+  { key: 'gw150914-remnant', name: 'GW150914 remnant', ra: 120.0, dec: -70.0, distPc: 4.4e8, massSol: 62, spin: 0.67, inclinationDeg: 30, jet: 0, palette: 'thermal', activity: 'Merger remnant', brightness: 0.05 },
   { key: 'gw190521', name: 'GW190521 remnant', ra: 192.0, dec: -34.8, z: 0.82, massSol: 142, spin: 0.72, inclinationDeg: 40, jet: 0, palette: 'violet', activity: 'Merger remnant', brightness: 0.05 },
   { key: 'gw170104', name: 'GW170104 remnant', ra: 130.0, dec: 30.0, distPc: 8.8e8, massSol: 49, spin: 0.64, inclinationDeg: 30, jet: 0, palette: 'thermal', activity: 'Merger remnant', brightness: 0.05 },
   { key: 'gw231123', name: 'GW231123 remnant', ra: 192.0, dec: 15.0, distPc: 2.2e9, massSol: 225, spin: 0.9, inclinationDeg: 30, jet: 0, palette: 'cyan', activity: 'Merger remnant', brightness: 0.05 },
@@ -246,11 +248,15 @@ const VOLUME_FRAGMENT = /* glsl */ `
   uniform float uDiskOut;  // rs, outer edge of the disk
   uniform vec3 uInner;     // palette, inner edge
   uniform vec3 uOuter;     // palette, rim
+  uniform float uBeaming;
   uniform float uTint;     // how far the palette replaces the blackbody
   uniform vec3 uTorus;     // a dusty ring past the disk's edge, black for none
   uniform vec3 uJetColour;
   uniform sampler2D tBehind;   // the frame as drawn before any hole, linear HDR
   uniform float uLens;
+  uniform vec4 uFront;    // the world you are at: its direction, and the cosine of its angular radius
+  uniform float uFrontSolid; // the same for its ground alone, which nothing is seen through
+  uniform float uVeil;    // how much daylight there is between you and the hole
   uniform mat3 uLocalToView;
   uniform mat4 uProjection;
 
@@ -263,6 +269,15 @@ const VOLUME_FRAGMENT = /* glsl */ `
    * ring by the same geodesics that draw the disk.
    */
   vec3 behind(vec3 dirLocal) {
+    // A world standing in front of the hole is not behind it, though it is in
+    // the frame: a ray that would have found it reads the sky past its edge.
+    float toFront = dot(dirLocal, uFront.xyz);
+    if (toFront > uFront.w) {
+      float edge = acos(clamp(uFront.w, -1.0, 1.0));
+      float past = 2.0 * edge - acos(clamp(toFront, -1.0, 1.0)) + 0.01;
+      vec3 aside = dirLocal - uFront.xyz * toFront;
+      dirLocal = uFront.xyz * cos(past) + normalize(aside + 1e-6) * sin(past);
+    }
     vec3 v = uLocalToView * dirLocal;
     vec4 clip = uProjection * vec4(v, 0.0);
     clip.w = abs(clip.w) < 1e-6 ? 1e-6 : clip.w;
@@ -366,6 +381,7 @@ const VOLUME_FRAGMENT = /* glsl */ `
     // the near intersection when it is outside. Getting this wrong is invisible
     // from a distance and hides the entire disk from close up, because the ray
     // begins on the far side and marches away.
+    if (dot(rd, uFront.xyz) > uFrontSolid) discard;
     float bDot = dot(ro, rd);
     float disc = bDot * bDot - (dot(ro, ro) - BOUND * BOUND);
     if (disc < 0.0) discard;
@@ -376,6 +392,11 @@ const VOLUME_FRAGMENT = /* glsl */ `
 
     // Conserved along the geodesic, so it is computed once rather than per step.
     float h2 = dot(cross(p, rd), cross(p, rd));
+    // From inside, a ray setting out away from everything there is to meet; and
+    // by day, one that passes wide of the disk, whose bending cannot be seen.
+    float clearOf = uDiskOut * 1.9;
+    if (uJet < 0.5 && bDot > 0.0 && dot(ro, ro) > clearOf * clearOf) discard;
+    if (uVeil > 0.95 && h2 > (uDiskOut * 1.3 + 3.0) * (uDiskOut * 1.3 + 3.0)) discard;
 
     vec3 colour = vec3(0.0);
     float alpha = 0.0;
@@ -389,7 +410,8 @@ const VOLUME_FRAGMENT = /* glsl */ `
       // Short steps where the path curves, long ones where it does not. A fixed
       // step either misses the photon ring or spends a hundred iterations
       // crossing empty space to reach it.
-      float step = clamp(0.055 * r * r / max(r - 0.9, 0.35), 0.035, 1.6);
+      float longest = uJet > 0.5 ? 1.6 : 1.6 + max(r - clearOf, 0.0) * 0.25;
+      float step = clamp(0.055 * r * r / max(r - 0.9, 0.35) * (longest / 1.6), 0.035, longest);
       vec3 next = p + rd * step;
       rd = normalize(rd - 1.5 * h2 * p / pow(dot(p, p), 2.5) * step);
 
@@ -424,7 +446,7 @@ const VOLUME_FRAGMENT = /* glsl */ `
           float beta = min(sqrt(0.5 / rho), 0.72);
           vec3 vhat = normalize(vec3(-hit.z, 0.0, hit.x)) * sign(uSpin + 0.001);
           float mu = dot(vhat, -rd);
-          float boost = 1.0 / pow(max(1.0 - beta * mu, 0.12), 3.0);
+          float boost = mix(1.0, 1.0 / pow(max(1.0 - beta * mu, 0.12), 3.0), uBeaming);
           // Light climbing out of the well arrives redder and fainter.
           float grav = sqrt(max(1.0 - 1.0 / rho, 0.02));
           float g = clamp(boost * grav, 0.05, 5.5);
@@ -481,7 +503,14 @@ const VOLUME_FRAGMENT = /* glsl */ `
     // lensed image continuous with the unlensed sky around it.
     float lensing = uLens * smoothstep(BOUND * 0.92, BOUND * 0.45, sqrt(h2));
 
-    if (captured) {
+    if (uVeil > 0.0) {
+      // Through a lit sky the air in front is as bright over the shadow as
+      // beside it, and only the disk shines through.
+      vec3 air = behind(rd0);
+      vec3 through = colour * 0.55 + (captured ? vec3(0.0) : air * (1.0 - clamp(alpha, 0.0, 1.0) * 0.5));
+      vec3 clear = captured ? colour : colour + behind(normalize(mix(rd0, rd, lensing))) * (1.0 - clamp(alpha, 0.0, 1.0));
+      gl_FragColor = vec4(mix(clear, captured ? air * 0.8 + colour * 0.55 : through, uVeil), 1.0);
+    } else if (captured) {
       // Anything in front of the hole is still seen; the horizon behind it is
       // not, so this is opaque black plus whatever the ray picked up on the way.
       gl_FragColor = vec4(colour, 1.0);
@@ -623,7 +652,7 @@ export const ORBITING_STARS = 120;
 /** G times a solar mass, km³ s⁻². */
 const GM_SUN_KM3S2 = 1.32712440018e11;
 
-const PALETTE_NAMES = Object.keys(HOLE_PALETTES);
+const PALETTE_NAMES = Object.keys(HOLE_PALETTES).filter((name) => name !== 'gargantua');
 
 function hashKey(key) {
   let h = 2166136261;
@@ -683,6 +712,7 @@ export class BlackHole {
     this.outerKm = this.rs * 55;
     this.world = blackHoleWorld(spec);
     this.group = new Group();
+    this.group.name = `hole:${spec.key ?? spec.name ?? ''}`;
     this.group.rotateX(((spec.inclinationDeg ?? 70) * Math.PI) / 180);
     this.group.updateMatrix();
 
@@ -709,10 +739,16 @@ export class BlackHole {
         uInner: { value: new Vector3(...palette.inner) },
         uOuter: { value: new Vector3(...palette.outer) },
         uTint: { value: palette.tint },
+        // How far the side coming towards you outshines the other. The film's
+        // makers turned this off for theirs, and it is drawn as they drew it.
+        uBeaming: { value: spec.beaming ?? 1 },
         uTorus: { value: new Vector3(...(palette.torus ?? [0, 0, 0])) },
         uJetColour: { value: new Vector3(...jetColour) },
         tBehind: { value: null },
         uLens: { value: 0 },
+        uFront: { value: new Vector4(0, 1, 0, 2) },
+        uFrontSolid: { value: 2 },
+        uVeil: { value: 0 },
         uLocalToView: { value: new Matrix3() },
         uProjection: { value: new Matrix4() },
       },
@@ -914,11 +950,25 @@ export class BlackHole {
    * which is where the lensed arc over the shadow is widest.
    */
   viewDirection(out = new Vector3()) {
-    const tilt = (12 * Math.PI) / 180;
+    const tilt = ((this.spec.viewTiltDeg ?? 12) * Math.PI) / 180;
     return out
       .set(Math.cos(tilt), Math.sin(tilt), 0.35 * Math.cos(tilt))
       .applyQuaternion(this.group.quaternion)
       .normalize();
+  }
+
+  /**
+   * The world the camera is at, standing between it and the hole.
+   * @param {Vector3} direction to its centre, in the hole's own frame
+   */
+  setFront(direction, angularRadius, solidRadius, veil) {
+    const u = this.material.uniforms;
+    if (direction) u.uFront.value.set(direction.x, direction.y, direction.z, Math.cos(angularRadius));
+    else u.uFront.value.set(0, 1, 0, 2);
+    u.uFrontSolid.value = direction ? Math.cos(solidRadius) : 2;
+    u.uVeil.value = veil;
+    // No star shows by day, not even the ones that go round it.
+    if (this.orbiters && veil > 0.6) this.orbiters.points.visible = false;
   }
 
   update({ cameraLocal, time, simSeconds = 0, visible = true, pixelsPerRadian = 0, pixelRatio = 1, exposure = 1 }) {

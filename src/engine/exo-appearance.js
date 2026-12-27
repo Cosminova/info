@@ -59,7 +59,8 @@ export function exoCharacter(name, d) {
       weather:[['banded','stormy','hazy','turbulent'].indexOf(weather)+1,weather==='hazy'?1.2:2.8+r()*1.8,.18+r()*.16, r()*6.283],
       banding:weather==='banded'?3+r()*3:weather==='hazy'?.35+r()*.4:.8+r()*1.4};
   }
-  const kind=pickWeighted(r, rockyChoices(d));
+  const drawn=pickWeighted(r, rockyChoices(d));
+  const kind=d.kind??drawn;
   const family=ROCKY[kind];
   const wet=d.oceanLevel>0&&(family.ocean>0||rng(hashName(`${name}:wet-v2`))()<.2);
   return {kind,palette:mineralPalette(name,family.palette,family.mixing??1),

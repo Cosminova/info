@@ -49,18 +49,18 @@ function neutronBody(seedName, massSol) {
 }
 
 /** A black hole. It is drawn by the same pass as every other one, so it only stands here for where it is. */
-function holeBody(seedName, massSol, feeding) {
+function holeBody(seedName, massSol, feeding, look) {
   const random = seeded(hashName(`${seedName}:hole`));
   const hole = new BlackHole({
     key: seedName, name: seedName, massSol, spin: 0.3 + random() * 0.65, inclinationDeg: 20 + random() * 60,
     jet: feeding && random() < 0.6 ? 1 : 0, jetPc: 0.0004, brightness: feeding ? 0.8 : 0.05,
-    activity: feeding ? 'X-ray binary' : 'Dormant', generated: true, ra: 0, dec: 0, distPc: 0,
+    activity: feeding ? 'X-ray binary' : 'Dormant', generated: true, ra: 0, dec: 0, distPc: 0, ...look,
   });
   return { kind: 'black-hole', radius: hole.rs, group: new Group(), spec: hole.spec, hole, update() {} };
 }
 
-export function bodyFor({ cls, teff, radiusSol, massSol, close }, seedName) {
-  if (cls === 'black-hole') return holeBody(seedName, massSol, close);
+export function bodyFor({ cls, teff, radiusSol, massSol, close, look }, seedName) {
+  if (cls === 'black-hole') return holeBody(seedName, massSol, close, look);
   if (cls === 'neutron-star') return neutronBody(seedName, massSol);
   return starBody(teff, radiusSol, seedName);
 }

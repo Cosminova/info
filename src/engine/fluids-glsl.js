@@ -15,6 +15,28 @@ export const WAVES_GLSL = /* glsl */ `
   uniform vec3 uSeaEast;
   uniform vec3 uSeaNorth;
 
+  // One world's great waves: height, spacing, and how far the front and the
+  // back of each reach, km. Zero height is every other world.
+  uniform vec4 uSwell;
+  // Where the anchor stands among them, how much a degree of longitude has
+  // narrowed there, and its place along the crest.
+  uniform vec3 uSwellAt;
+
+  // Height in km and its slope east, for a point km from the anchor.
+  vec2 greatSwell(vec3 fromAnchor, float away) {
+    float east = dot(fromAnchor, uSeaEast) / uSwellAt.y + uSwellAt.x;
+    float north = dot(fromAnchor, uSeaNorth) + uSwellAt.z;
+    // The crest wanders, so it is a wave and not a wall.
+    float bend = sin(north * 0.20268) * 1.1 + sin(north * 0.60805 + 1.3) * 0.3;
+    float d = (fract((east + bend) / uSwell.y + 0.5) - 0.5) * uSwell.y * uSwellAt.y;
+    float reach = d > 0.0 ? uSwell.z : uSwell.w;
+    float x = d / reach;
+    float tall = uSwell.x * (0.8 + 0.2 * sin(north * 0.40536 + 0.7)) * (1.0 - smoothstep(180.0, 320.0, away));
+    float high = tall / (1.0 + x * x * (1.0 + x * x));
+    float slope = -tall * (2.0 * x + 4.0 * x * x * x) / pow(1.0 + x * x * (1.0 + x * x), 2.0) / reach;
+    return vec2(high, slope);
+  }
+
   // Height in metres and its slope east and north.
   vec3 seaWaves(vec2 at, float time, float smallest) {
     float length_ = 74.0;
