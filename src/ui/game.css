@@ -469,11 +469,11 @@ html.is-touch .pv kbd { display: none; }
 
 @media (max-width: 600px) {
   .scalebar { display: none; }
-  .timebar { height: 38px; flex-wrap: nowrap; padding: 0 6px; overflow: hidden; }
-  .timebar > * { flex: none; }
-  .timebar .time-date { min-width: 0; flex: 1 1 auto; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .timebar .time-rate { min-width: 0; font-size: 12px; }
-  .timebar > .btn:last-child { display: none; }
+  .topbar > .timebar { height: 38px; flex-wrap: nowrap; padding: 0 6px; overflow: hidden; }
+  .topbar > .timebar > * { flex: none; }
+  .topbar > .timebar .time-date { order: 0; width: auto; min-width: 0; flex: 1 1 0; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .topbar > .timebar .time-rate { min-width: 0; font-size: 12px; }
+  .topbar > .timebar > .btn:last-child { display: none; }
   /* One thing at a time: the card is most of the screen. */
   body:has(.pv:not([hidden])) .panel-dock { visibility: hidden; }
   .home-tagline { text-wrap: balance; }
