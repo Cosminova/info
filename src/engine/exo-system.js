@@ -1,5 +1,6 @@
 import { DataTexture, LinearFilter, Quaternion, RGBAFormat, SRGBColorSpace, Vector3 } from 'three';
 import { describePlanet, hashName, rng as seeded } from './classify.js';
+import { worldLook } from './surface-patterns.js';
 import { exoAppearance, exoCharacter, naturalPalette } from './exo-appearance.js';
 import { inventGeology } from './geology.js';
 import { createRings } from './rings.js';
@@ -82,7 +83,10 @@ function lifeOnLand({ life, palette }) {
 export function specFromPlanet(entry, described, hostKey) {
   const gaseous = described.gaseous;
   const character = exoCharacter(entry.name, described);
-  const palette = naturalPalette(character.palette);
+  const look = worldLook(entry.name, character.kind, described);
+  const palette = naturalPalette(character.palette)
+    .map((c) => (gaseous ? c : c.map((v) => v * look.scorch)));
+  if (look.ice && !gaseous) palette[3] = look.ice;
   const appearance = exoAppearance(entry.name, described);
   // An artistic surface preset, not a claim about this uncharted planet.
   const gliese12b = exoKey(entry.name) === 'exo:gliese-12-b';
@@ -125,6 +129,13 @@ export function specFromPlanet(entry, described, hostKey) {
     landscapeKind: character.kind,
     exoMountains: gliese12b ? [0,1,0] : character.mountains,
     exoWeather: character.weather,
+    surfacePattern: gaseous || gliese12b ? undefined : look.surfacePattern,
+    molten: gaseous || gliese12b ? undefined : look.molten,
+    snow: look.snow,
+    // The cloud deck is a round shell, and a squashed world pokes through it.
+    flattening: gliese12b || (!gaseous && character.cloudCover > 0) ? undefined : look.flattening,
+    axes: gaseous || gliese12b || !airless ? undefined : look.axes,
+    irregular: gaseous || gliese12b || !airless ? undefined : look.irregular,
     gullies: gliese12b ? undefined : gullies,
     dunes: gliese12b ? undefined : character.dunes,
     rivers: gliese12b ? undefined : character.rivers,
@@ -154,7 +165,7 @@ export function specFromPlanet(entry, described, hostKey) {
     // air shades like plaster, which is what gives its hills their form.
     photometry: gaseous ? 0.1 : gliese12b ? 0.25 : airless ? 0.45 : 0.12,
     albedoBoost: 1.05,
-    iceLatitude: gaseous || gliese12b ? 0 : character.iceLatitude ?? (described.temperatureK<255 ? Math.max(.75,described.icecapLatitude) : 0),
+    iceLatitude: gaseous || gliese12b ? 0 : look.caps ? Math.min(character.iceLatitude ?? 1, look.caps) : 0,
     // Warm grey basalt, weathered ochre and pale mineral dust; no violet tint.
     palette: gliese12b ? [
       [0.36, 0.31, 0.25], [0.20, 0.18, 0.155],
@@ -168,13 +179,13 @@ export function specFromPlanet(entry, described, hostKey) {
     polarSmooth: gaseous ? 1 : 0,
     seaLevelKm: gliese12b ? 1.1 : seaLevelKm,
     oceanFraction,
-    seaDeep: gliese12b ? [0.012,0.065,0.11] : character.sea?.deep ?? (described.temperatureK<200 ? [0.065,.05,.025] : [.008,.035,.065]),
-    seaShallow: gliese12b ? [0.035,0.15,0.17] : character.sea?.shallow ?? (described.temperatureK<200 ? [.18,.13,.07] : [.035,.13,.16]),
+    seaDeep: gliese12b ? [0.012,0.065,0.11] : character.sea?.deep ?? look.sea?.[0] ?? [0.065,.05,.025],
+    seaShallow: gliese12b ? [0.035,0.15,0.17] : character.sea?.shallow ?? look.sea?.[1] ?? [.18,.13,.07],
     // Sun glint is what tells you at a glance that the blue is liquid.
     specular: seaLevelKm > 0 ? 0.9 : 0,
     // Gas giants carry their weather in their own palette already; this is the
     // deck over a solid surface.
-    cloudCover: gaseous ? 0 : gliese12b ? 0.52 : character.cloudCover,
+    cloudCover: gaseous ? 0 : gliese12b ? 0.52 : character.cloudCover * look.cloudShare,
     // Storm cells, not continents: a handful of cycles over the whole sphere
     // gives half a dozen blobs and reads as marbling rather than weather.
     cloudFreq: gliese12b ? appearance.cloudScale : character.cloudScale ?? appearance.cloudScale,
@@ -193,11 +204,9 @@ export function specFromPlanet(entry, described, hostKey) {
             density: airDensity(described.air?.pressureBar),
             tint: described.hazeTint,
             // Past about ten bar the air is a Venus: one unbroken deck.
-            overcast: clamp((Math.log10(described.air?.pressureBar ?? 1) - 0.8) / 0.8, 0, 1),
+            overcast: look.shrouded ? clamp((Math.log10(described.air?.pressureBar ?? 1) - 0.8) / 0.8, 0, 1) : 0,
           },
-    cloudTint: described.hazeTint && (described.air?.pressureBar ?? 1) > 6
-      ? described.hazeTint.map((c) => 0.55 + 0.45 * c)
-      : undefined,
+    cloudTint: gliese12b ? undefined : look.cloudTint,
     geology: gaseous ? null : { ...inventGeology({ radiusKm: described.radiusKm, bulk: described.bulk === 'aquaria' ? 'ice' : 'rock' }, random), ...character.geology },
     details: detailsOf(described),
     classLabel: gliese12b ? "Artistic biome test world" : described.label,
@@ -217,7 +226,7 @@ export function specFromMoon(entry, described, parentKey) {
     // Four octaves of craters at most: each is a full cell walk per pixel.
     craterOctaves:spec.landscapeKind==='cratered'?4:2,
     // Some moons are captured or shattered rubble rather than round worlds.
-    irregular:radiusKm<1500&&hashAngle(`${entry.name}:shape`)<Math.PI*.5?.12+hashAngle(`${entry.name}:lumps`)/36:undefined,
+    irregular:radiusKm<1500&&hashAngle(`${entry.name}:shape`)<Math.PI*.5?.12+hashAngle(`${entry.name}:lumps`)/36:spec.irregular,
     maxPatches:1000,maxLevel:18,patchResolution:16,pixelsPerQuad:11};
 }
 

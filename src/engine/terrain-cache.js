@@ -474,12 +474,16 @@ export class TerrainCache {
    *
    * @param {import('three').WebGLRenderer} renderer
    * @param {Vector3} eye camera in the surface mesh's frame, km
+   * @param {number} [groundKm] height of the land under the eye. Measured from the
+   *   sphere instead, someone on a high plateau counts as flying, and every fine
+   *   level is left out just where all of them are needed.
    */
-  update(renderer, eye) {
+  update(renderer, eye, groundKm = 0) {
     const u = this.uniforms;
     const scale = this.surface.uAxisScale.value;
     const p = this._eye.copy(eye).divide(scale);
-    if (p.length() - this.radius > this.ceiling || !this._ensure(renderer)) {
+    const altitude = p.length() - this.radius - groundKm;
+    if (altitude > this.ceiling || !this._ensure(renderer)) {
       u.uCacheOn.value = 0;
       return;
     }
@@ -513,7 +517,7 @@ export class TerrainCache {
 
     // Levels far finer than a pixel from up here would be built for nothing, and
     // ones wider than the body have no flat map to be drawn on.
-    const pixel = Math.max(p.length() - this.radius, 1e-5) / this.radius / this.surface.uPixelsPerRadian.value;
+    const pixel = Math.max(altitude, 1e-5) / this.radius / this.surface.uPixelsPerRadian.value;
     const finest = Math.floor(Math.log2(Math.max(pixel / this.t0, 1))) - 1;
 
     const rects = [];

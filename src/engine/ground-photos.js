@@ -112,6 +112,8 @@ export function groundMix(spec) {
   const vary = (v) => v * (0.6 + random() * 0.8);
   const t = spec.details?.temperatureK ?? (spec.atmosphere ? 280 : 200);
   const cold = t < 285 ? 1 : 0;
+  // Lava skins over into cracked plates.
+  if ((spec.molten?.[0] ?? 0) > 0.15) return { kind: [0, vary(0.25), 0, 1.8], cold: 0, life: 0 };
   const life = spec.groundLife?.amount ?? 0;
   if (!spec.atmosphere) {
     return { kind: [vary(1), vary(0.65), 0, t < 170 ? vary(0.5) : t > 700 ? vary(1) : random() * 0.2], cold, life: 0 };
@@ -280,6 +282,7 @@ export const GROUND_PHOTO_GLSL = /* glsl */ `
 
     // Its light and dark in full and its colour in part: the world has its own.
     float light = dot(tone, vec3(0.3, 0.5, 0.2));
+    gFissure = 1.0 - smoothstep(0.3, 0.72, light);
     tone = clamp(mix(vec3(light), tone, 0.55), 0.15, 2.4);
     if (a == 6) {
       // Snow has little light and dark of its own, and is the brightest ground

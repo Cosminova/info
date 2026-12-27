@@ -7,7 +7,7 @@ export function exoAppearance(name, described) {
   const ocean=described.oceanLevel??0;
   return {
     continentScale: .75+r()*2.9,
-    relief: .55+r()*1.15,
+    relief: .3+r()**1.7*2.1,
     rangeScale: .65+r()*1.4,
     oceanFraction: described.gaseous||ocean===0 ? 0 : clamp(ocean+(r()-.5)*.18,.06,.97),
     cloudScale: 4+r()*5,
@@ -28,9 +28,10 @@ export function naturalPalette(palette) {
 // palette, rather than assigning every member of a family the same colours.
 function mineralPalette(name, base, mixing=1) {
   const r=rng(hashName(`${name}:minerals-v1`));
-  const minerals=[[.57,.48,.34],[.34,.39,.42],[.53,.29,.16],[.22,.24,.23],[.73,.70,.61],[.36,.43,.39]];
+  const minerals=[[.57,.48,.34],[.30,.39,.48],[.58,.24,.12],[.13,.14,.15],[.78,.74,.64],[.26,.44,.36],
+    [.70,.58,.20],[.42,.15,.12],[.20,.30,.44],[.60,.42,.40],[.34,.40,.22],[.50,.36,.20]];
   const a=minerals[Math.floor(r()*minerals.length)], b=minerals[Math.floor(r()*minerals.length)];
-  const blend=r(), strength=(.12+r()*.4)*mixing, brightness=.7+r()*.5;
+  const blend=r(), strength=(.2+r()*.55)*mixing, brightness=.7+r()*.5;
   return naturalPalette(base.map((c,i)=>c.map((v,j)=>{
     const tone=(a[j]*(1-blend)+b[j]*blend)*[1,.45,1.25,1.6][i];
     return clamp((v*(1-strength)+tone*strength)*brightness,.015,.95);
@@ -171,9 +172,9 @@ function cloudRegime(name, d) {
   if(d.volatiles==='airless')return {cloudCover:0,cloudScale:3};
   const r=rng(hashName(`${name}:clouds-v3`));
   const roll=r();
-  if(roll<.3)return {cloudCover:0,cloudScale:3};
-  if(roll<.52)return {cloudCover:.14+r()*.12,cloudScale:5+r()*4};
-  if(roll<.74)return {cloudCover:.42+r()*.16,cloudScale:2.6+r()*3};
-  if(roll<.91)return {cloudCover:.62+r()*.16,cloudScale:1.1+r()*1.3};
+  if(roll<.38)return {cloudCover:0,cloudScale:3};
+  if(roll<.64)return {cloudCover:.14+r()*.12,cloudScale:5+r()*4};
+  if(roll<.82)return {cloudCover:.42+r()*.16,cloudScale:2.6+r()*3};
+  if(roll<.95)return {cloudCover:.62+r()*.16,cloudScale:1.1+r()*1.3};
   return {cloudCover:.93+r()*.05,cloudScale:1.4+r()*2};
 }

@@ -1,3 +1,4 @@
+import { SURFACE_PATTERN_GLSL } from './surface-patterns.js';
 import { CLOUD_SHADOW_GLSL, createVolumeClouds } from './volume-clouds.js';
 import { GROUND_LIFE_GLSL, GROUND_PHOTO_GLSL, groundPhotoUniforms } from './ground-photos.js';
 import { SurfaceScatter } from './surface-scatter.js';
@@ -793,7 +794,9 @@ const HEIGHT_GLSL = /* glsl */ `
     // direction than across it, and relief has to be filtered to the larger of
     // the two. Without this the ground towards the horizon is sampled far finer
     // than it can carry and corrugates into streaks along the view direction.
-    float grazing = max(dot(d, toCamera / dist), 0.03);
+    // Taken either way up: standing in a basin the eye is under the reference
+    // sphere, looking at it from below.
+    float grazing = max(abs(dot(d, toCamera / dist)), 0.03);
     return (dist / uRadius) / uPixelsPerRadian * min(1.0 / grazing, 32.0);
   }
 
@@ -1218,7 +1221,11 @@ uniform float uWaveTime;
   }
 
   uniform float uNaturalSurface;
+  uniform float uSnow;
   ${GROUND_LIFE_GLSL}
+  ${SURFACE_PATTERN_GLSL}
+  // How deep in a crack of the photographed ground this point is.
+  float gFissure = 0.0;
   vec3 proceduralAlbedo(vec3 dir, float pixelAngle) {
     if (uBanding > 0.001) return zonalAlbedo(dir, pixelAngle);
 
@@ -1278,7 +1285,12 @@ uniform float uWaveTime;
       vec3 minerals=mix(uPaletteB,uPaletteA,weathering);
       minerals=mix(minerals,uPaletteC,smoothstep(-.05,.6,veins)*.45);
       colour=mix(colour,minerals,.75)*(.92+.12*veins);
-
+      colour=surfacePattern(dir,colour,patches,province,strata);
+    }
+    if (uMolten.w > 0.5) {
+      // Never lit: everything that can freeze has ended up on the far side.
+      float far = dot(dir, uSunDir) + (province - 0.5) * 0.35;
+      colour = mix(uPaletteD, colour, smoothstep(-0.1, 0.12, far));
     }
     if (uGroundLife > 0.0) {
       // Things grow over the richer half of the land and thin out toward the
@@ -1577,7 +1589,7 @@ uniform float uWaveTime;
       albedo = mix(albedo, rock, smoothstep(0.22, 0.6, above) * 0.55);
       float snowline = mix(0.75, 0.42, clamp(abs(dir.y) * 1.2, 0.0, 1.0));
       float snow = smoothstep(snowline, snowline + 0.12, above) * (1.0 - smoothstep(0.25, 0.6, steep));
-      albedo = mix(albedo, uPaletteD, snow * step(0.01, uIceLatitude) * 0.9);
+      albedo = mix(albedo, uPaletteD, snow * step(0.01, uIceLatitude) * uSnow);
     }
     if (uNaturalSurface > 0.5 && uTestWorld < 0.5 && uBanding < 0.001) {
       // Beds of rock laid down one on another, showing wherever a wall cuts
@@ -1911,6 +1923,30 @@ uniform float uWaveTime;
         heat = (vein * 0.7 + pool) * mix(0.35, 1.0, dark);
       }
       colour += uHeatColour * uHeatGlow * heat * uSunIntensity * 0.6;
+    }
+
+    if (uMolten.x > 0.001 && uBanding < 0.001) {
+      // Lava standing in the seams, crusted over in places, and on a world that
+      // never turns a sea of it under the star.
+      vec3 hp = dir * uPaletteFreq * 5.0 + uSurfaceSeed;
+      int fineness = int(clamp(log2(0.35 / max(pixelAngle * uPaletteFreq * 5.0, 1e-8)), 2.0, 6.0));
+      float crust = fbmd(hp, fineness, 2.2, 0.55).x;
+      float hot = gSeam * clamp(0.75 + crust * 0.9, 0.0, 1.0);
+      if (uMolten.z > 0.5) {
+        // Rafts of dark crust, breaking up and thinning out toward the point
+        // where the star stands overhead.
+        float under = smoothstep(0.35, 0.98, dot(dir, uSunDir));
+        float open = smoothstep(0.0, 0.16, crust - 0.3 + under * 0.62);
+        float leads = under * (1.0 - smoothstep(0.0, 0.045, abs(crust)));
+        hot = max(hot * smoothstep(-0.3, 0.4, dot(dir, uSunDir)), max(open * (0.35 + 0.65 * under), leads * 0.8));
+      }
+      hot = clamp(hot, 0.0, 1.0);
+      // Up close the melt has skinned over, and shows only down the cracks.
+      hot *= mix(1.0, 0.05 + 1.1 * gFissure, photo);
+      vec3 lava = mix(vec3(0.75, 0.035, 0.004), vec3(1.0, 0.26, 0.03), hot * hot);
+      // It lights itself, so the crust between is dark against it.
+      colour *= 1.0 - 0.75 * hot * min(uMolten.x * 1.5, 1.0);
+      colour += lava * hot * uMolten.x * uSunIntensity * (1.0 - wet) * 1.5;
     }
 
     if (uAtmosphereDensity > 0.0 && uOvercast > 0.0) {
@@ -2608,6 +2644,9 @@ export class Planet {
         uContinentScale: { value: spec.continentScale ?? 1.7 },
         uNaturalSurface: { value: spec.naturalSurface ? 1 : 0 },
         uExoMountains: { value: new Vector3(...(spec.exoMountains ?? [0,1,0])) },
+        uSurfacePattern: { value: new Vector4(...(spec.surfacePattern ?? [0, 1, 0, 0])) },
+        uMolten: { value: new Vector4(...(spec.molten ?? [0, 0.1, 0, 0])) },
+        uSnow: { value: spec.snow ?? 0.9 },
         uExoWeather: { value: new Vector4(...(spec.exoWeather ?? [0,0,0,0])) },
         uGully: { value: new Vector4(...(spec.gullies ?? [100, 0, 0, 0])) },
         uDunes: { value: new Vector3(...(spec.dunes ?? [4000, 0, 4])) },
@@ -2773,7 +2812,7 @@ export class Planet {
       this.material.uniforms.uBaseShift.value.subVectors(this.sphere.base, eye);
       modelView.multiplyMatrices(camera.matrixWorldInverse, this.mesh.matrixWorld);
       viewRotation.setFromMatrix4(modelView);
-      this.terrainCache?.update(_renderer, eye);
+      this.terrainCache?.update(_renderer, eye, this.groundUnderKm ?? 0);
       this.patchHeights.flush(_renderer);
     };
     if (TerrainCache.suits(spec, this.material.uniforms)) {
@@ -3098,14 +3137,20 @@ export class Planet {
   }
 
   /**
-   * Height at one spot with all the relief someone standing there would see.
-   * groundHeightsKm leaves out what is too small to see from where the camera is
-   * now, which from orbit is every small crater, so it cannot say where to land.
+   * Height at one spot as it will be drawn for someone standing there.
+   *
+   * groundHeightsKm answers for the detail seen from where the camera is now,
+   * which from orbit leaves out every small crater, so it cannot say where to
+   * land. How much is drawn underfoot follows from the eye's distance to the
+   * reference sphere, as in pixelAngleAt, so it takes a first height to find it.
    */
   standingHeightKm(renderer, dir) {
     const angle = this._ensureProbeMaterial().uniforms.uProbePixelAngle;
     const before = angle.value;
+    const pixels = this.material.uniforms.uPixelsPerRadian.value || 1000;
     angle.value = STANDING_PIXEL_ANGLE;
+    const finest = this.groundHeightsKm(renderer, [dir])[0];
+    angle.value = Math.max(Math.abs(finest) / this.radius / pixels, STANDING_PIXEL_ANGLE);
     const height = this.groundHeightsKm(renderer, [dir])[0];
     angle.value = before;
     return height;
@@ -3450,6 +3495,7 @@ export class Planet {
     // taken back through the figure's squash first: otherwise, near the pole of a
     // flattened world, the ground underfoot looks kilometres away and never refines.
     const scaled = this._cameraLocal.copy(cameraLocal).divide(u.uAxisScale.value).divideScalar(this.radius);
+    this.groundUnderKm = groundKm;
     this.sphere.cullRadius = 1 + groundKm / this.radius;
     this.sphere.cullRelief = Math.min(12, this.radius * 0.05) / this.radius;
     const count = this.sphere.update(scaled, pixelsPerRadian, viewLocal ?? null, coneCos ?? -1);

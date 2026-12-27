@@ -28,6 +28,9 @@ const VIEWS = {
   exoMid: { seed: 33, radii: 1.03, phase: 65 },
   exoLow: { seed: 33, radii: 1.003, phase: 72, lookPitch: -1.0 },
   exoGround: { seed: 33, radii: 1.0004, phase: 72, lookPitch: -1.35 },
+  // Stretched out of shape and half molten.
+  lavaOrbit: { seed: 55433, radii: 1.9, phase: 50 },
+  lavaLow: { seed: 55433, radii: 1.03, phase: 66, lookPitch: -0.95 },
   // Other worlds, from orbit and low down, to see that they differ.
   ...Object.fromEntries([5, 12, 21, 48].flatMap((seed) => [
     [`world${seed}`, { seed, radii: 1.8, phase: 50 }],

@@ -203,7 +203,7 @@ export class PatchHeights {
     const dy = camera.y - cy;
     const dz = camera.z - cz;
     const dist = Math.max(Math.hypot(dx, dy, dz), 1e-9);
-    const grazing = Math.max((cx * dx + cy * dy + cz * dz) / dist, 0.03);
+    const grazing = Math.max(Math.abs(cx * dx + cy * dy + cz * dz) / dist, 0.03);
     return (dist / pixelsPerRadian) * Math.min(1 / grazing, 32);
   }
 
