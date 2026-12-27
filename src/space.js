@@ -3450,13 +3450,33 @@ function pickAt(clientX, clientY) {
   const named = pickNamed(clientX, clientY);
   const dot = pickDot(clientX, clientY);
   let best = named.point;
-  if (dot && (!best || dot.score < best.score)) best = { dot: dot.dot, score: dot.score };
+  if (dot && (!best || dot.score < best.score)) best = { dot: dot.dot, score: dot.score, off: dot.off, km: dot.km };
+  // A galaxy is made of stars, so there is always one near the cursor: a click
+  // on it means the galaxy. Only something in front of it, and hit squarely,
+  // comes first. Its own stars can be picked once the galaxy is the target.
+  const galaxy = galaxyUnder(clientX, clientY, named.area);
+  if (galaxy && !(best && best.km < galaxy.km && best.off <= SQUARE_HIT_PX)) best = galaxy;
   // A small thing right under the cursor beats the world behind it; otherwise
   // the world does.
   if (named.solid && (!best || best.score > 5)) best = { key: named.solid, score: 0 };
   if (!best) best = named.area;
   if (!best) return null;
   best.name = best.key ? resolveWorld(best.key)?.name : nameOfDot(best.dot);
+  return best;
+}
+
+/** The smallest galaxy the cursor is inside, charted or not, other than the one selected. */
+function galaxyUnder(clientX, clientY, area) {
+  let best = null;
+  if (area && resolveWorld(area.key)?.kind === 'galaxy') best = { key: area.key, score: 0, px: area.px, km: area.km };
+  const height = renderer.domElement.clientHeight;
+  for (const frame of cosmos.galaxyList) {
+    if (frame.kind !== 'generated' || frame.key === state.target) continue;
+    const place = placeOfPick({ dot: { frame } }, renderer.domElement.clientWidth, height);
+    if (!place || place.radiusPx < 9 || place.radiusPx > height * 1.2 || (best && place.radiusPx >= best.px)) continue;
+    if (Math.hypot(place.x - clientX, place.y - clientY) > place.radiusPx * 0.9) continue;
+    best = { dot: { kind: 'galaxy', frame }, score: 0, px: place.radiusPx, km: frame.center.distanceTo(controls.worldPosition) - frame.radiusKm };
+  }
   return best;
 }
 
@@ -3540,6 +3560,8 @@ const PICKABLE_KINDS = new Set(['star', 'galaxy', 'black-hole', 'neutron-star', 
 
 /** How far from a point the cursor can be and still mean it, in CSS pixels. */
 const POINT_REACH = 15;
+/** And how near counts as squarely on it, over a galaxy. */
+const SQUARE_HIT_PX = 4;
 
 /**
  * The named things under the pointer: the solid body it is on, the nearest
@@ -3571,12 +3593,12 @@ function pickNamed(clientX, clientY) {
       if (key === state.target) return;
       if (screen > px * 0.9 || px > height * 1.2) return;
       const score = px + screen;
-      if (!found.area || score < found.area.score) found.area = { key, score, px };
+      if (!found.area || score < found.area.score) found.area = { key, score, px, km: dist - radius };
       return;
     }
     const score = Math.max(screen - px, 0) + rank + (soft ? 3 : 0);
     if (Math.max(screen - px, 0) > POINT_REACH) return;
-    if (!found.point || score < found.point.score) found.point = { key, score, px };
+    if (!found.point || score < found.point.score) found.point = { key, score, px, km: dist, off: Math.max(screen - px, 0) };
   };
 
   // Only from where each is drawn. From a megaparsec out the whole solar
@@ -3625,7 +3647,15 @@ function pickNamed(clientX, clientY) {
     if (dest.kind === 'star' && dest.distPc > 30 && dest.mag > 1.5) continue;
     if (dest.kind === 'star' && !inGalaxy && dest.key !== state.target) continue;
     const resolved = resolveWorld(dest.key);
-    if (resolved) consider(dest.key, resolved.position, resolved.radius, 0, null, null, soft(dest));
+    if (!resolved) continue;
+    // Seen from another galaxy, a pulsar or a small hole in this one is not
+    // drawn at all, and was still catching clicks.
+    if (dest.key !== state.target && (dest.kind === 'neutron-star' || dest.kind === 'black-hole') && fromSun > 3e5 * PC_KM
+      && resolved.position.distanceTo(universe.get('sun').position) < 1e5 * PC_KM) continue;
+    // From outside, the hole at a galaxy's centre is on the same pixel as the
+    // galaxy, which is what is seen and so what is meant.
+    const buried = dest.kind === 'black-hole' && resolved.position.distanceTo(controls.worldPosition) > 1e5 * PC_KM;
+    consider(dest.key, resolved.position, resolved.radius, buried ? 5 : 0, null, null, soft(dest));
   }
   // Only craft the renderer actually drew this frame, and with a pixel floor,
   // because a marker three pixels across has to be clickable at the size it is
@@ -3675,6 +3705,7 @@ function pickDot(clientX, clientY) {
   const cam = controls.worldPosition;
   let best = null;
   let bestScore = DOT_PICK_PX;
+  let bestOff = 0, bestKm = 0;
   const hidden = pointerOcclusion((clientX / width) * 2 - 1, -(clientY / height) * 2 + 1).km;
   const test = (x, y, z, bonus, reach = DOT_PICK_PX) => {
     const w = e[3] * x + e[7] * y + e[11] * z + e[15];
@@ -3687,6 +3718,8 @@ function pickDot(clientX, clientY) {
     const score = d - bonus * 0.3;
     if (score >= bestScore) return false;
     bestScore = score;
+    bestOff = d;
+    bestKm = Math.hypot(x, y, z);
     return true;
   };
   const limit = deepField.starMaterial.uniforms.limitMagnitude.value;
@@ -3777,7 +3810,7 @@ function pickDot(clientX, clientY) {
     if (!test(x * MPC_KM, y * MPC_KM, z * MPC_KM, brightness * 2 - 6, 8)) return;
     best = { kind: 'field', id, level, world: { x: cam.x / MPC_KM + x, y: cam.y / MPC_KM + y, z: cam.z / MPC_KM + z }, record };
   });
-  return best ? { dot: best, score: bestScore } : null;
+  return best ? { dot: best, score: bestScore, off: bestOff, km: bestKm } : null;
 }
 
 /** Makes a picked point of light a destination, and returns its key. */
