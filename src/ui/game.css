@@ -193,7 +193,15 @@ html:not(.is-touch) .topbar > .btn.is-icon { display: none; }
 }
 .hud-kind { font-size: var(--fs-small); color: var(--ink-2); min-height: 1.3em; }
 .hud-name { font-size: calc(30px * var(--ui-scale)); font-weight: 600; line-height: 1.1; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 34vw; }
-.hud-row { display: flex; gap: calc(20px * var(--ui-scale)); margin-top: calc(7px * var(--ui-scale)); }
+/* One line high and allowed to wrap, so a readout with no room goes altogether instead of being cut in half. */
+.hud-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4em calc(20px * var(--ui-scale));
+  height: calc((var(--fs-tiny) + var(--fs-large)) * 1.5 + 1px);
+  overflow: hidden;
+  margin-top: calc(7px * var(--ui-scale));
+}
 .hud .readout .k { letter-spacing: 0; text-transform: none; font-size: var(--fs-tiny); color: var(--ink-2); }
 .hud .readout .v { font-size: var(--fs-large); font-weight: 500; }
 
