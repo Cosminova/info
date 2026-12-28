@@ -252,6 +252,30 @@ export function describe(resolved, context = {}) {
     };
   }
 
+  if (resolved.oldest) {
+    add('What it is', 'The first light there ever was, set free when the universe was 380,000 years old. It comes from every side; nothing older can be seen.', true);
+    add('Light travel', '13.8 billion years');
+    add('Distance now', '46 billion ly');
+    add('Redshift', 'z = 1,090');
+    add('Temperature', '2.725 K');
+    add('Colours', 'Differences of a few hundred-thousandths of a degree, coloured in: blue cooler, red warmer', true);
+    add('Data', 'NASA WMAP, nine-year map', true);
+    return { title: resolved.name, className: '', badge: 'Oldest light', kind: 'galaxy', rows };
+  }
+
+  if (resolved.kind === 'galaxy-cluster') {
+    const { row, label, type } = resolved.cluster;
+    if (row.z > 0.1) {
+      add('Redshift', `z = ${num(row.z, row.z < 1 ? 3 : 2)}`);
+      add('Distance now', `${num(row.d * 3.26156e-3, 1)} billion ly`);
+      add('Light travel', `${num(lookbackGyr(row.z), 2)} billion years`);
+    } else add('Light travel', `${num(row.d * 3.26156, 0)} Mly`);
+    if (row.m) add('Galaxies', row.m.replace(/\{.*$/, '').trim());
+    add('Across', `${num(row.r * 2 * 3.26156, 0)} million ly`);
+    add('Data', type === 'supercluster' ? 'Measured position; its galaxies are the catalogued ones' : 'Measured position; galaxies no catalogue here lists are imagined', true);
+    return { title: resolved.name, className: '', badge: label, kind: 'galaxy', rows };
+  }
+
   if (resolved.kind === 'barycenter') {
     add('What it is', 'The balance point of everything circling it. Nothing is here: each body goes round this empty spot, the lighter ones further out.', true);
     if (resolved.spec?.reachKm) add('Bodies apart', formatDistance(resolved.spec.reachKm));

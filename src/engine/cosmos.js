@@ -118,6 +118,8 @@ export class Cosmos {
     /** Galaxies taken from the far field to be visited; see pinFieldGalaxy. */
     this.pinned = new Map();
     this.galaxyCells = new Map();
+    /** Named clusters, which fill in their own members; see galaxy-clusters.js. */
+    this.clusters = null;
     this.starCells = new Map();
     this.active = null;
     this.focus = null;
@@ -675,6 +677,7 @@ export class Cosmos {
     // particle cloud, so between those giving out and its point taking over
     // home was simply missing from the sky.
     const list = [this.milkyWay, ...this.pinned.values()];
+    for (const members of this.clusters?.near.values() ?? []) list.push(...members);
     for (const cell of this.galaxyCells.values()) {
       for (const g of cell.galaxies) {
         if (list.length >= this.galaxyCap) break;
@@ -695,7 +698,7 @@ export class Cosmos {
       for (let k = 0; k < 16; k++) this.gLooks[k >> 2].array[q * 4 + (k & 3)] = look[k];
       this.gParams.array[q * 3] = g.morph;
       this.gParams.array[q * 3 + 1] = (g.seed % 100000) / 100000;
-      this.gParams.array[q * 3 + 2] = Math.max(0.12, Math.min(0.3, 0.16 + 0.05 * Math.log10(g.luminosity + 0.01)));
+      this.gParams.array[q * 3 + 2] = Math.max(0.12, Math.min(0.3, 0.16 + 0.05 * Math.log10(g.luminosity + 0.01))) * (g.shine ?? 1);
     }
     this.galaxyGeometry.instanceCount = list.length;
     this.gSize.needsUpdate = true;
@@ -743,6 +746,7 @@ export class Cosmos {
       for (const key of this.galaxyCells.keys()) if (!keep.has(key)) this.galaxyCells.delete(key);
       this._galaxyDirty = true;
     }
+    if (this.clusters?.update(cam)) this._galaxyDirty = true;
     let generatedGalaxies = false;
     for (const [i, j, k] of this._wantedGalaxyCells) {
       const key = `${i}|${j}|${k}`;

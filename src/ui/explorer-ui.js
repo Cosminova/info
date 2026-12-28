@@ -891,6 +891,7 @@ export function createExplorerUI(config) {
     { id: 'nebulae', label: 'Nebulae', test: (d) => d.kind === 'nebula', chips: bySubtype(NEBULA_LABELS) },
     { id: 'clusters', label: 'Star clusters', test: (d) => d.kind === 'cluster', chips: bySubtype(CLUSTER_LABELS) },
     { id: 'galaxies', label: 'Galaxies', test: (d) => d.kind === 'galaxy' },
+    { id: 'galaxy-clusters', label: 'Galaxy clusters', test: (d) => d.kind === 'galaxy-cluster', chips: [kinds('Groups', 'Galaxy group'), kinds('Clusters', 'Galaxy cluster'), kinds('Superclusters', 'Supercluster')] },
     { id: 'craft', label: 'Spacecraft', test: (d) => d.kind === 'craft' },
   ];
   const catalogState = { tab: 'nebulae', chip: null, filter: '', limit: 120 };
@@ -1586,7 +1587,7 @@ export function createExplorerUI(config) {
 
     if (prefs.get('hud')) {
       hud.set('target', resolved?.name ?? state.target);
-      hud.set('distance', formatDistance(Math.max(controls.altitudeKm, 0)));
+      hud.set('distance', formatDistance(resolved?.kind === 'galaxy-cluster' ? resolved.position.distanceTo(controls.worldPosition) : Math.max(controls.altitudeKm, 0)));
       // On foot it is the ground going by that counts, not the world carrying you round.
       if (controls.mode === 'walk') hud.set('velocity', controls.walkVelocity < 0.1 ? `${(controls.walkVelocity * 1000).toFixed(controls.walkVelocity < 0.01 ? 1 : 0)} m/s` : `${controls.walkVelocity.toFixed(2)} km/s`);
       else hud.set('velocity', velocity > 1e5 ? `${(velocity / 299792.458).toFixed(2)} c` : `${velocity.toFixed(velocity < 10 ? 2 : 0)} km/s`);

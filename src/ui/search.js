@@ -38,7 +38,7 @@ const MAX_RESULTS = 60;
 const AFTER_PICK_MS = 600;
 
 /** What the badge says: for a star, which kind of star. */
-const badgeText = (dest, kind) => (dest.key === 'sun' ? 'Yellow dwarf' : dest.kind === 'star' && dest.subtype) || kind.replace('-', ' ');
+const badgeText = (dest, kind) => (dest.key === 'sun' ? 'Yellow dwarf' : (dest.kind === 'star' || dest.kind === 'galaxy-cluster') && dest.subtype) || kind.replace('-', ' ');
 
 /** Strip what separates the words of a designation, so only the letters remain. */
 const squash = (s) => s.replace(/[\s-]/g, '');
@@ -72,6 +72,15 @@ function score(entry, query, squashedQuery) {
   if (squashed.includes(squashedQuery)) return 150 - squashed.length;
   return 0;
 }
+
+/**
+ * What someone typing a name most likely wants: the galaxy before the stars
+ * imagined inside it, and the famous thing before its obscure neighbours.
+ */
+const standing = (dest) => {
+  if (dest.system?.generated || dest.system?.galaxy || dest.generated || dest.cosmic) return -140;
+  return dest.quiet === false || dest.known ? 30 : dest.kind === 'galaxy-cluster' ? 15 : 0;
+};
 
 export function createSearch({ destinations, liveDestinations, resolve, craftStatus, onPick, onAction, prefs }) {
   // Prepared once. `squashed` is only stored where it differs, to keep the index
@@ -183,7 +192,7 @@ export function createSearch({ destinations, liveDestinations, resolve, craftSta
         const also = score(other, query, squashedQuery) - 5;
         if (also > value) { value = also; by = other.name; }
       }
-      if (value > 0) scored.push({ entry, value, by });
+      if (value > 0) scored.push({ entry, value: value + standing(entry.dest), by });
     }
     // What the procedural universe has loaded around the camera right now. It
     // comes and goes as you fly, so it is scored from scratch every time.
@@ -192,7 +201,7 @@ export function createSearch({ destinations, liveDestinations, resolve, craftSta
       const squashed = squash(lower);
       const entry = { dest, lower, squashed: squashed === lower ? null : squashed };
       const value = score(entry, query, squashedQuery);
-      if (value > 0) scored.push({ entry, value });
+      if (value > 0) scored.push({ entry, value: value + standing(dest) });
     }
     scored.sort((a, b) => b.value - a.value || a.entry.dest.name.length - b.entry.dest.name.length);
 

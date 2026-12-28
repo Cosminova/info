@@ -45,6 +45,8 @@ import { MinorBodies } from './engine/minor-bodies.js';
 import { prepareOrbit } from './engine/minor-orbit.js';
 import { CometField } from './engine/comets.js';
 import { loadBelt } from './engine/belt.js';
+import { GalaxyClusters } from './engine/galaxy-clusters.js';
+import { OldestLight, OLDEST_LIGHT_KM } from './engine/oldest-light.js';
 import { Universe, CHARON_SHARE } from './engine/universe.js';
 import { Planet, worldOptions } from './engine/planet.js';
 import { Star, apparentMagnitude, pointVisibility, lensTransmission, starOptics } from './engine/star.js';
@@ -291,6 +293,8 @@ for (const [key, row] of Object.entries(data.minor?.fixed ?? {})) BODY_BY_KEY.ge
 // Whatever has a moon has to be there for the moon to go round.
 for (const spec of MOONS) if (spec.parent.startsWith('min:')) minor.adopt(spec.parent);
 const comets = new CometField(minor);
+const oldestLight = new OldestLight();
+scene.add(oldestLight.mesh);
 let belt = null;
 loadBelt().then((made) => { belt = made; scene.add(belt.object); }).catch((error) => console.warn(error));
 
@@ -863,13 +867,21 @@ for (const [stem, stars] of components) {
   }
 }
 
+/** Its other names, with a Messier number also the way people type it. */
+function galaxyAliases(g) {
+  const names = [...new Set([g.id, ...(g.aka ?? [])])];
+  const messier = [g.name, ...names].map((name) => /^(?:Messier |M)(\d+)a?$/.exec(name ?? '')?.[1]).find(Boolean);
+  if (messier) names.unshift(`M${messier}`);
+  return names.filter((name) => name !== g.name && (g.name || name !== g.id));
+}
+
 for (let i = 0; i < data.galaxies.galaxies.length; i++) {
   const g = data.galaxies.galaxies[i];
   if (destByKey.has(`gal:${g.id}`)) continue;
   // Every galaxy can be searched for and flown to; only the famous and the
   // near are named on the sky without being asked, since sixteen thousand
   // labels would be the whole screen.
-  const famous = LANDMARK_GALAXIES.has(g.id) || g.note || (g.name && g.d <= 20);
+  const famous = LANDMARK_GALAXIES.has(g.id) || g.note || (g.name && !g.wn && !g.w && g.d <= 20);
   addDestination({
     key: `gal:${g.id}`,
     name: g.name || g.id,
@@ -877,9 +889,26 @@ for (let i = 0; i < data.galaxies.galaxies.length; i++) {
     group: 'Galaxies',
     galaxyIndex: i,
     distMpc: g.d,
+    aka: galaxyAliases(g),
     quiet: !famous,
   });
 }
+
+const galaxyClusters = new GalaxyClusters(data.clusters, () => data.galaxies.galaxies.map((_, i) => {
+  const at = deepField.galaxyAt(i);
+  return new Vector3(at.x, at.y, at.z);
+}));
+cosmos.clusters = galaxyClusters;
+for (const cluster of galaxyClusters.byKey.values()) {
+  addDestination({
+    key: cluster.key, name: cluster.id, kind: 'galaxy-cluster', group: 'Galaxy clusters', cluster,
+    subtype: cluster.label, detail: cluster.label, distMpc: cluster.row.d, aka: cluster.row.aka, quiet: true,
+  });
+}
+addDestination({
+  key: 'cmb', name: 'Cosmic microwave background', kind: 'galaxy-cluster', group: 'Galaxy clusters',
+  subtype: 'The oldest light', detail: 'The oldest light', aka: ['CMB', 'Oldest light', 'Edge of the observable universe'], quiet: true,
+});
 
 /**
  * One invented system in the destination list: the host star, then its planets.
@@ -1109,6 +1138,13 @@ function resolveWorld(key) {
   }
   const dest = destByKey.get(key);
   if (!dest) return null;
+  if (dest.key === 'cmb') {
+    return { key, name: dest.name, position: new Vector3(), radius: OLDEST_LIGHT_KM, kind: 'galaxy-cluster', oldest: true };
+  }
+  if (dest.kind === 'galaxy-cluster') {
+    const { cluster } = dest;
+    return { key, name: dest.name, position: cluster.world.clone(), radius: cluster.radiusKm, kind: dest.kind, cluster };
+  }
   if (dest.kind === 'galaxy' && dest.cosmic) {
     const g = dest.cosmic;
     return { key, name: dest.name, position: g.center.clone(), radius: g.radiusKm, kind: 'galaxy', normal: g.n };
@@ -1439,6 +1475,8 @@ function selectTarget(key, { fly = false, duration = 3200, mode = null, onArrive
     const tail = comets.vantage(key, dateToJulianDay(state.date));
     const distanceRadii =
       resolved.kind === 'galaxy' ? 2.4
+      : resolved.oldest ? 0.75
+      : resolved.kind === 'galaxy-cluster' ? ({ cluster: 0.24, group: resolved.cluster.radiusMpc < 0.2 ? 1.5 : 0.5, supercluster: 1.2 })[resolved.cluster.type]
       // A hole's radius is its horizon, and everything worth looking at is
       // outside it: the disk runs to 24 of them and the lensed image of its far
       // side to something like 40. Arriving at 18 puts the camera inside the
@@ -2871,8 +2909,8 @@ function floorBeforeControls(resolved, now) {
   if (controls.mode === 'roam' || state.viewFromEarth || state.riding || !resolved) return;
   // A galaxy has no surface to stop at. Held a radius out, you could look at
   // the Magellanic Clouds but never go into them, among their stars.
-  if (resolved.kind === 'galaxy') {
-    controls.minDistanceRadii = 1e-9;
+  if (resolved.kind === 'galaxy' || resolved.kind === 'galaxy-cluster') {
+    controls.minDistanceRadii = resolved.oldest ? 0.02 : 1e-9;
     return;
   }
   if (resolved.kind === 'craft') {
@@ -4137,7 +4175,7 @@ function collectLabelItems() {
     if (dest.quiet && !selected) {
       // Named once you are among them: a nebula you are inside, a cluster
       // next door, the galaxy you have just flown up to.
-      if (dest.kind === 'galaxy' || dest.kind === 'neutron-star' || !shown.galaxies) continue;
+      if (dest.kind === 'galaxy' || dest.kind === 'neutron-star' || dest.kind === 'galaxy-cluster' || !shown.galaxies) continue;
       const resolved = resolveWorld(dest.key);
       if (!resolved || resolved.position.distanceTo(controls.worldPosition) > resolved.radius * 40) continue;
       pushLabel({ key: dest.key, name: dest.name, position: resolved.position, radius: resolved.radius });
@@ -4862,6 +4900,7 @@ function frame(now) {
 
   if (state.showMilkyWay === false) deepField.milkyWay.points.visible = false;
 
+  oldestLight.update(cam);
   cosmos.update({
     cameraWorld: cam,
     pixelRatio: drawRatio(),

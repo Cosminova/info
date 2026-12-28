@@ -215,7 +215,7 @@ export class MinorBodies {
       yield {
         key, name: row.n, kind: 'body', group: comet ? 'Comets' : kind === 'Dwarf planet' ? 'Dwarf planets' : 'Asteroids',
         minor: comet ? 'comet' : kind === 'Dwarf planet' ? 'dwarf planet' : 'asteroid', subtype: kind, detail: kind, known: Boolean(KNOWN[row.p] ?? KNOWN[key]),
-        aka: [numbered, comet && row.n.replace(/^[^/]+\/(?:[^(]*\((.+)\)|(.+))$/, (_, a, b) => `Comet ${a ?? b}`), ...(ALSO[row.p] ?? [])].filter((n) => n && n !== row.n),
+        aka: [numbered, comet && row.n.replace(/^[^/]+\/(?:[^(]*\((.+)\)|(.+))$/, (_, a, b) => `Comet ${a ?? b}`), comet && /\/([A-Z][a-z]+)$/.exec(row.n)?.[1], ...(ALSO[row.p] ?? [])].filter((n) => n && n !== row.n),
       };
     }
   }
