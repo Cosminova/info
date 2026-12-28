@@ -2980,6 +2980,43 @@ export const MOONS = [
     // ice, cleaner even than Nix.
     albedoBoost: 1.8,
   },
+  // Moons of the dwarf planets past Pluto, and of two asteroids.
+  {
+    key: 'dysnomia', name: 'Dysnomia', parent: 'min:136199', radiusKm: 308, rotationHours: 378.86, orbitKm: 37273, orbitDays: 15.786,
+    craterFreq: 174, craterOctaves: 5, craterDepth: 0.18, craterDensity: 0.5, roughness: 0.12, photometry: 0.9, albedoBoost: 0.8,
+  },
+  {
+    key: 'hiiaka', name: 'Hiʻiaka', parent: 'min:136108', radiusKm: 160, rotationHours: 1187.09, orbitKm: 49880, orbitDays: 49.462,
+    craterFreq: 100, craterOctaves: 5, craterDepth: 0.18, craterDensity: 0.5, roughness: 0.12, photometry: 0.9, albedoBoost: 1.6,
+  },
+  {
+    key: 'namaka', name: 'Namaka', parent: 'min:136108', radiusKm: 75, rotationHours: 438.67, orbitKm: 25657, orbitDays: 18.278,
+    craterFreq: 57, craterOctaves: 5, craterDepth: 0.18, craterDensity: 0.5, roughness: 0.28, photometry: 0.9, albedoBoost: 1.6,
+  },
+  {
+    key: 'mk2', name: 'S/2015 (136472) 1', parent: 'min:136472', radiusKm: 85, rotationHours: 432.55, orbitKm: 22250, orbitDays: 18.023,
+    craterFreq: 62, craterOctaves: 5, craterDepth: 0.18, craterDensity: 0.5, roughness: 0.28, photometry: 0.9, albedoBoost: 0.6,
+  },
+  {
+    key: 'xiangliu', name: 'Xiangliu', parent: 'min:225088', radiusKm: 50, rotationHours: 605.3, orbitKm: 24021, orbitDays: 25.221,
+    craterFreq: 45, craterOctaves: 5, craterDepth: 0.18, craterDensity: 0.5, roughness: 0.28, photometry: 0.9, albedoBoost: 0.9,
+  },
+  {
+    key: 'weywot', name: 'Weywot', parent: 'min:50000', radiusKm: 100, rotationHours: 298.34, orbitKm: 13289, orbitDays: 12.431,
+    craterFreq: 70, craterOctaves: 5, craterDepth: 0.18, craterDensity: 0.5, roughness: 0.28, photometry: 0.9, albedoBoost: 0.8,
+  },
+  {
+    key: 'vanth', name: 'Vanth', parent: 'min:90482', radiusKm: 221, rotationHours: 228.94, orbitKm: 9000, orbitDays: 9.539,
+    craterFreq: 130, craterOctaves: 5, craterDepth: 0.18, craterDensity: 0.5, roughness: 0.12, photometry: 0.9, albedoBoost: 0.9,
+  },
+  {
+    key: 'dactyl', name: 'Dactyl', parent: 'min:243', radiusKm: 0.7, rotationHours: 36.96, orbitKm: 90, orbitDays: 1.54,
+    craterFreq: 24, craterOctaves: 5, craterDepth: 0.18, craterDensity: 0.5, roughness: 0.28, photometry: 0.9, albedoBoost: 1.2,
+  },
+  {
+    key: 'dimorphos', name: 'Dimorphos', parent: 'min:65803', radiusKm: 0.076, rotationHours: 11.37, orbitKm: 1.15, orbitDays: 0.4737,
+    craterFreq: 24, craterOctaves: 5, craterDepth: 0.18, craterDensity: 0.5, roughness: 0.28, photometry: 0.9, albedoBoost: 1.2,
+  },
 ];
 
 // A moon below a few hundred kilometres is not a sphere: its own gravity cannot

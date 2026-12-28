@@ -600,6 +600,13 @@ const RELIEF_GLSL = /* glsl */ `
       t.yzw += (n1.yzw * 1.55 * 0.52
               + n2.yzw * vec3(2.7, 2.1, 3.4) * 0.33
               + n3.yzw * vec3(4.8, 3.3, 2.4) * 0.15) * scale;
+      // Two bodies that settled against each other, and the neck between.
+      if (uWaist > 0.001) {
+        float across = d.x + 0.08;
+        float neck = exp(-across * across * 11.0) * uRadius * uWaist;
+        t.x -= neck;
+        t.y += neck * 22.0 * across;
+      }
     }
 
     if (uTerrace > 0.001 && uTerraceKm > 0.0) {
@@ -744,6 +751,7 @@ const SURFACE_UNIFORMS_GLSL = /* glsl */ `
   uniform float uTerrain;
   uniform float uContinentScale;
   uniform float uIrregular;
+  uniform float uWaist;
   uniform float uSurfaceSeed;
   uniform float uSeaLevelKm;      // 0 for a dry world
   uniform sampler2D uOceanMap;
@@ -1080,6 +1088,7 @@ const FRAGMENT = /* glsl */ `
   uniform float uTerrace;
   uniform float uTerraceKm;
   uniform float uIrregular;
+  uniform float uWaist;
   uniform vec3 uAxisScale;
   uniform vec3 uTideDir;
   uniform float uTidal;
@@ -1813,7 +1822,10 @@ uniform float uWaveTime;
     // The soft edge is the Sun's disc rising across the local horizon, so the
     // width of the terminator is the Sun's angular size and nothing else.
     float sunAng = max(uSunAngular, 4e-4);
-    float horizon = sunAboveHorizon(dot(normalize(figure), uSunDir), sunAng);
+    // Up is square to the figure and not away from its middle, which on a body
+    // twice as long as it is wide put night where the sun still shone. A lumpy
+    // one has no single horizon, so there its own slopes decide.
+    float horizon = sunAboveHorizon(dot(normalize(dir / uAxisScale), uSunDir), max(sunAng, uIrregular * 1.2 + uWaist * 1.6));
 
     // Eclipses. Each occulter is a sphere in this body's frame — for a moon that
     // is its planet, for a planet one of its moons — and what it removes is a
@@ -2920,6 +2932,7 @@ export class Planet {
                 : 0),
         },
         uIrregular: { value: shape.irregular },
+        uWaist: { value: (spec.waist ?? 0) * Math.min(...shape.axis) },
         uCrustRelief: { value: geology.crustRelief },
         uFloodCoverage: { value: geology.flood[0] },
         uFloodLevel: { value: geology.flood[1] },

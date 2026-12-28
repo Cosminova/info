@@ -87,6 +87,7 @@ const orbitsAPlanet = (spec) => Boolean(spec.parent) && !isStarKey(spec.parent);
  */
 export function classifyBody(spec, key) {
   if (key === 'sun') return 'Yellow dwarf \u00b7 G2V';
+  if (spec.about?.kind) return spec.about.kind;
   const isMoon = orbitsAPlanet(spec);
   const r = spec.radiusKm;
   if (!isMoon) {
@@ -382,7 +383,19 @@ export function describe(resolved, context = {}) {
     add('From Sun', formatDistance(sunDistanceKm));
   }
 
-  add('Radius', `${num(spec.radiusKm, spec.radiusKm < 100 ? 1 : 0)} km`);
+  add('Radius', spec.radiusKm < 1 ? `${num(spec.radiusKm * 1000, 0)} m` : `${num(spec.radiusKm, spec.radiusKm < 100 ? 1 : 0)} km`);
+  const about = spec.about;
+  if (about) {
+    if (!about.measuredSize) add('Size', 'Estimated from its brightness', true);
+    add('Made of', about.made + (about.spectral ? ` (type ${about.spectral})` : ''), true);
+    if (about.visit) add('Visited by', about.visit, true);
+    const orbit = spec.minorOrbit;
+    add('Nearest the Sun', `${num(orbit.q, 2)} AU`);
+    if (orbit.e < 1) add('Farthest', `${num((orbit.q * (1 + orbit.e)) / (1 - orbit.e), orbit.e > 0.98 ? 0 : 2)} AU`);
+    else add('Farthest', 'Never coming back', true);
+    if (orbit.periodDays < 4e8) add('Year', orbit.periodDays < 1000 ? `${num(orbit.periodDays, 0)} d` : `${num(orbit.periodDays / 365.25, orbit.periodDays < 36525 ? 1 : 0)} yr`);
+    add('Geometric albedo', about.albedo ? num(about.albedo, 3) : null);
+  }
   if (spec.flattening) add('Flattening', `1 : ${num(1 / spec.flattening, 0)}`);
 
   if (phys?.mass) {
@@ -460,7 +473,9 @@ export function describe(resolved, context = {}) {
     }
   }
 
-  return { title: resolved.name, className, kind: isMoon ? 'moon' : key === 'sun' ? 'star' : 'planet', rows };
+  // The badge alone says it: there is no planet here to call it.
+  const small = about ? { badge: className.split(' \u00b7 ')[0] } : null;
+  return { title: resolved.name, className, kind: isMoon ? 'moon' : key === 'sun' ? 'star' : 'planet', ...small, rows };
 }
 
 /**

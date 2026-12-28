@@ -5,6 +5,7 @@ import { BODIES, SUN } from './bodies-data.js';
 import { MOONS } from './moons-data.js';
 import { isLocked } from './figures.js';
 import { moonOrbit, orbitOffset } from './kepler.js';
+import { minorPosition } from './minor-orbit.js';
 import { meridianAngle, moonLongitude, moonOffset, poleFrame } from './real-sky.js';
 
 /**
@@ -37,7 +38,7 @@ export const CHARON_SHARE = 0.1085;
 export class Universe {
   constructor() {
     this.states = new Map();
-    const register = (spec) => {
+    const register = this.register = (spec) => {
       this.states.set(spec.key, {
         spec,
         position: new Vector3(),
@@ -79,7 +80,9 @@ export class Universe {
       if (spec.key === 'sun' || spec.parent !== 'sun') continue;
 
       const elements = PLANETS[spec.key];
-      if (elements) {
+      if (spec.minorOrbit) {
+        minorPosition(spec.minorOrbit, jd, state.position);
+      } else if (elements) {
         const helio = heliocentric(elements, T);
         eclipticToWorld(helio.x * AU_KM, helio.y * AU_KM, helio.z * AU_KM, state.position);
       } else if (spec.orbitOverride) {

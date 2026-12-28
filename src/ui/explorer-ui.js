@@ -862,8 +862,20 @@ export function createExplorerUI(config) {
     ['Brown dwarfs', 'Brown dwarf'],
     ['Rogue planets', 'Rogue planet'],
   ];
+  const kinds = (label, ...names) => ({ id: label, label, test: (d) => names.includes(d.subtype) });
+  const MINOR_KINDS = [
+    kinds('Dwarf planets', 'Dwarf planet'), kinds('Main belt', 'Main-belt asteroid', 'Inner-belt asteroid', 'Outer-belt asteroid'),
+    kinds('Near the Earth', 'Near-Earth asteroid'), kinds('Jupiter trojans', 'Jupiter trojan'), kinds('Centaurs', 'Centaur'),
+    kinds('Past Neptune', 'Trans-Neptunian object'), kinds('From other stars', 'Interstellar visitor'),
+  ];
+  const COMET_KINDS = [
+    kinds('Short-period', 'Short-period comet', 'Halley-type comet', 'Chiron-type comet'), kinds('Long-period', 'Long-period comet'),
+    kinds('Leaving for good', 'Comet leaving the Sun for good'), kinds('From other stars', 'Interstellar comet'),
+  ];
   const CATALOG_TABS = [
-    { id: 'solar', label: 'Solar system', test: (d) => d.key === 'sun' || d.kind === 'body' || d.kind === 'moon', sections: true },
+    { id: 'solar', label: 'Solar system', test: (d) => d.key === 'sun' || (d.kind === 'body' && (!d.minor || d.minor === 'dwarf planet')) || d.kind === 'moon', sections: true },
+    { id: 'asteroids', label: 'Asteroids and far worlds', test: (d) => d.minor && d.minor !== 'comet', chips: MINOR_KINDS },
+    { id: 'comets', label: 'Comets', test: (d) => d.minor === 'comet', chips: COMET_KINDS },
     {
       id: 'systems', label: 'Star systems', test: (d) => d.kind === 'star' && d.key !== 'sun',
       chips: [
@@ -900,7 +912,7 @@ export function createExplorerUI(config) {
     const query = catalogState.filter.trim().toLowerCase();
     const entries = destinations
       .filter((d) => tab.test(d) && (!chip || chip.test(d)) && (!query || d.name.toLowerCase().includes(query)))
-      .sort((a, b) => (a.distMpc ?? a.distPc ?? Infinity) - (b.distMpc ?? b.distPc ?? Infinity) || a.name.localeCompare(b.name));
+      .sort((a, b) => (a.distMpc ?? a.distPc ?? Infinity) - (b.distMpc ?? b.distPc ?? Infinity) || (b.known ?? 0) - (a.known ?? 0) || a.name.localeCompare(b.name));
 
     const go = (dest) => { toggleDialog('catalog', false); hooks.selectTarget(dest.key, { fly: true }); };
     const row = (dest) => el('button', { type: 'button', class: 'catalog-row', onClick: () => go(dest) }, [

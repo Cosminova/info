@@ -503,3 +503,7 @@ html.is-touch .pv kbd { display: none; }
 @media (max-height: 640px) and (min-width: 601px) {
   .pv { top: var(--edge-top); }
 }
+
+.badge.k-asteroid { color: #cdb08a; }
+.badge.k-comet { color: #8fe0d0; }
+.badge.k-dwarf-planet { color: #d9c3ee; }

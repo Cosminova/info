@@ -41,6 +41,10 @@ import { loadSpaceData } from './data.js';
 import { createMilkyWay, ECLIPTIC_OBLIQUITY } from './milkyway.js';
 import { BODIES, BODY_BY_KEY, SUN } from './engine/bodies-data.js';
 import { MOONS, MOON_BY_KEY } from './engine/moons-data.js';
+import { MinorBodies } from './engine/minor-bodies.js';
+import { prepareOrbit } from './engine/minor-orbit.js';
+import { CometField } from './engine/comets.js';
+import { loadBelt } from './engine/belt.js';
 import { Universe, CHARON_SHARE } from './engine/universe.js';
 import { Planet, worldOptions } from './engine/planet.js';
 import { Star, apparentMagnitude, pointVisibility, lensTransmission, starOptics } from './engine/star.js';
@@ -86,7 +90,7 @@ import { CRAFT_KINDS, DATA_TIERS } from './engine/craft-missions.js';
 import {
   AU_KM, EARTH_RADIUS_KM, formatDistance, MPC_KM, PC_KM, SOLAR_RADIUS_KM, equatorialToEcliptic,
 } from './engine/units.js';
-import { equatorialToVector, vectorToEquatorial } from './astro.js';
+import { dateToJulianDay, equatorialToVector, vectorToEquatorial } from './astro.js';
 import { Cosmos } from './engine/cosmos.js';
 import { GaiaField, loadGaiaCatalog } from './engine/gaia-field.js';
 import { Ship } from './engine/ship.js';
@@ -237,11 +241,13 @@ function moonSpec(spec) {
 
 let textures = null;
 let ringSystem = null;
+/** Asteroids, comets and the worlds past Neptune, once their catalogue is in. */
+let minor = null;
 
 function ensurePlanet(key) {
   if (key === 'sun') return null;
   if (planets.has(key)) return planets.get(key);
-  const spec = BODY_BY_KEY.get(key);
+  const spec = BODY_BY_KEY.get(key) ?? minor?.adopt(key);
   if (!spec || spec.key === 'sun') return null;
   const planet = new Planet(moonSpec(spec));
   planets.set(key, planet);
@@ -273,6 +279,21 @@ textures = new BodyTextures(await fetch('textures/bodies.json').then((r) => r.js
 // its core and comes out near white, and only a stronger tint survives into
 // the halo where the eye reads colour, so M stars read orange and B stars blue
 // instead of all of them cream.
+minor = new MinorBodies(data.minor, {
+  add(spec) {
+    BODY_BY_KEY.set(spec.key, spec);
+    universe.register(spec);
+    minor.position(spec.key, dateToJulianDay(state.date), universe.get(spec.key).position);
+  },
+});
+// Pluto, Ceres and Vesta on their real orbits, which the planets' table has not.
+for (const [key, row] of Object.entries(data.minor?.fixed ?? {})) BODY_BY_KEY.get(key).minorOrbit = prepareOrbit(row.o);
+// Whatever has a moon has to be there for the moon to go round.
+for (const spec of MOONS) if (spec.parent.startsWith('min:')) minor.adopt(spec.parent);
+const comets = new CometField(minor);
+let belt = null;
+loadBelt().then((made) => { belt = made; scene.add(belt.object); }).catch((error) => console.warn(error));
+
 const colorLookup = buildColorLookup(1024, 1.6);
 const deepField = new DeepField({
   catalog: data.catalog,
@@ -321,6 +342,7 @@ const distantBodies = createDistantBodies();
 const orbitLines = createOrbitLines();
 scene.add(orbitLines.group);
 scene.add(distantBodies.object);
+scene.add(comets.group);
 
 // Spacecraft. The field holds where every craft is at the current date; the
 // renderer decides how each one is drawn, from a marker a pixel across to a
@@ -644,6 +666,8 @@ for (const spec of MOONS) {
     group: BODY_BY_KEY.get(spec.parent)?.name ?? spec.parent,
   });
 }
+
+for (const dest of minor.destinations()) addDestination(dest);
 
 // Spacecraft are grouped under whatever they are visiting, so searching for
 // "Jupiter" turns up Juno and Galileo alongside the moons, and the ISS files
@@ -1047,6 +1071,10 @@ function resolveWorld(key) {
   if (body) {
     return { key, name: body.spec.name, position: body.position, radius: body.spec.radiusKm, kind: 'body', spec: body.spec };
   }
+  if (minor.has(key)) {
+    const spec = minor.spec(key);
+    return { key, name: spec.name, position: minor.position(key, dateToJulianDay(state.date), new Vector3()), radius: spec.radiusKm, kind: 'body', spec };
+  }
   if (exoSystem) {
     const companion=exoSystem.get(key);
     if (companion?.star) {
@@ -1319,6 +1347,8 @@ function onCone(axis, angleRad, toward, out) {
  * line to it that it clears the target's limb and sits beside it in frame.
  */
 function arrivalDirection(resolved, distanceRadii, out) {
+  const tail = comets.vantage(resolved.key, dateToJulianDay(state.date));
+  if (tail) return out.copy(tail.direction);
   const lightAt = resolved.spec?.ringSet && lightSourceFor(resolved);
   const ringed = lightAt && exoSystem?.planets.find((item) => item.spec.key === resolved.key);
   if (ringed) {
@@ -1378,7 +1408,7 @@ function selectTarget(key, { fly = false, duration = 3200, mode = null, onArrive
   // frames are slow for reasons the quality level cannot fix. Measuring them
   // would drop the resolution of a scene that is about to be fast again.
   quality.settle(2200);
-  if (BODY_BY_KEY.has(key) && key !== 'sun') ensurePlanet(key);
+  if ((BODY_BY_KEY.has(key) || minor.has(key)) && key !== 'sun') ensurePlanet(key);
   const craftKey = craftKeyOf(key);
   if (craftKey) {
     craft.invalidateTrajectory();
@@ -1406,6 +1436,7 @@ function selectTarget(key, { fly = false, duration = 3200, mode = null, onArrive
       ? BODY_BY_KEY.get(resolved.spec.parent)
       : null;
     const giantMoon = parentSpec && parentSpec.radiusKm > 20000 && resolved.spec.orbitKm;
+    const tail = comets.vantage(key, dateToJulianDay(state.date));
     const distanceRadii =
       resolved.kind === 'galaxy' ? 2.4
       // A hole's radius is its horizon, and everything worth looking at is
@@ -1420,7 +1451,7 @@ function selectTarget(key, { fly = false, duration = 3200, mode = null, onArrive
       : resolved.kind === 'craft' ? 5
       : giantMoon
         ? clamp(resolved.spec.orbitKm / (parentSpec.radiusKm * 0.42), 14, 32)
-        : resolved.spec?.viewRadii ?? 3.4;
+        : tail ? tail.distanceKm / resolved.radius : resolved.spec?.viewRadii ?? 3.4;
     let arriveFrom = null;
     if (resolved.kind === 'galaxy' && resolved.normal) {
       // Straight down the face of the billboard, with no artistic tilt.
@@ -1890,7 +1921,7 @@ function beginWalk(wanted = null) {
       : `There is no ground to walk on at ${resolved.name}.`);
     return false;
   }
-  if (BODY_BY_KEY.has(key)) ensurePlanet(key);
+  if (BODY_BY_KEY.has(key) || minor.has(key)) ensurePlanet(key);
   const offset = cameraLocalIn(resolved.position, key, new Vector3());
   if (!surfaceOf(key) || offset.length() > resolved.radius * 40) {
     selectTarget(key, { fly: true, mode: 'orbit', onArrive: () => { beginWalk(key); ui?.syncCamera?.(); } });
@@ -2037,7 +2068,7 @@ const studio = new PortraitStudio({
   renderer,
   skyClear: SKY,
   describe: createLooks({
-    bodyByKey: BODY_BY_KEY,
+    bodyByKey: { get: (key) => BODY_BY_KEY.get(key) ?? minor.spec(key) },
     moonSpec,
     textures: () => textures,
     exoSystem: () => exoSystem,
@@ -2515,7 +2546,7 @@ function exoFlux(luminositySol, au) {
  */
 const tmpDot = new Vector3();
 /** Disc size, in pixels, past which a world needs no glow to be seen. */
-const GLOW_GONE_PX = 12;
+const GLOW_GONE_PX = 44;
 
 /** The colour each of our own worlds is from far away. */
 const GLOW_TINTS = {
@@ -2531,7 +2562,7 @@ const GLOW_TINTS = {
  */
 function addGlow(at, { spec, distanceKm, apparentPixels, flux, albedo, fromCentreKm, orbitKm, tint }) {
   if (state.showGlow === false) return;
-  const near = clamp(2.2 - Math.log10(Math.max(fromCentreKm / Math.max(orbitKm, 1), 1)) * 1.2, 0, 1);
+  const near = clamp(2.6 - Math.log10(Math.max(fromCentreKm / Math.max(orbitKm, 1), 1)) * 1.2, 0, 1);
   const size = clamp((Math.log10(Math.max(spec.radiusKm, 1)) - 2) / 2.4, 0, 1);
   // Off the surface towards the camera, so the world does not cover its own glow.
   tmpGlow.copy(at).multiplyScalar(1 - Math.min(1.3 * spec.radiusKm / Math.max(distanceKm, 1), 0.5));
@@ -2541,8 +2572,13 @@ function addGlow(at, { spec, distanceKm, apparentPixels, flux, albedo, fromCentr
     flux,
     albedo,
     limit: 11.5 + 2.5 * Math.log10(Math.max(58 / Math.max(camera.fov, 1e-4), 1)),
-    beacon: size > 0 ? near * (0.3 + 0.55 * size) : 0,
-    fade: 1 - clamp((apparentPixels - 3) / (GLOW_GONE_PX - 3), 0, 1),
+    beacon: size > 0 ? near * (0.5 + 0.5 * size) : 0,
+    apparentPixels,
+    // A moon is never the equal of the planet it goes round.
+    weight: 0.2 + 0.8 * size,
+    // Slowly, so a planet zoomed away from hands its light over to its glow
+    // and does not go through a stage of being a dim little disc.
+    fade: (1 - clamp((apparentPixels - 5) / (GLOW_GONE_PX - 5), 0, 1)) ** 1.6,
   });
 }
 const tmpGlow = new Vector3();
@@ -3766,6 +3802,7 @@ function pickNamed(clientX, clientY) {
     if (!planet.group.visible || !nearHome) continue;
     consider(key, universe.get(key).position, planet.radius, universe.get(key).spec.parent === 'sun' ? 0.7 : 1.5, key);
   }
+  if (nearHome) for (const comet of comets.lit) if (!planets.has(comet.key)) consider(comet.key, comet.world, comet.radiusKm, 0.7, comet.key);
   if (exoSystem) {
     consider(exoSystem.key, exoSystem.position, exoSystem.star.radius, 0, exoSystem.key);
     for (const c of [exoSystem.companion, exoSystem.companion?.twin]) {
@@ -4330,7 +4367,7 @@ function frame(now) {
   skyCamera.updateProjectionMatrix();
 
   const targetAu = Math.max(targetPos.distanceTo(universe.get('sun').position) / 149597870.7, 0.05);
-  const exposureScale = state.exposure * Math.min(targetAu * targetAu, 400);
+  const exposureScale = state.exposure * Math.min(targetAu * targetAu, 1e4);
 
   const height = renderer.domElement.height / renderer.getPixelRatio();
   const pixelsPerRadian = height / (camera.fov * (Math.PI / 180));
@@ -4678,9 +4715,16 @@ function frame(now) {
       });
     }
   }
+  {
+    const jd = dateToJulianDay(state.date);
+    const near = cam.length() < 2000 * AU_KM;
+    comets.update({ jd, target: state.target, place: placeRelative, camera, pixelsPerRadian, time: now / 1000, show: near && skyClear > 0.3 });
+    belt?.update({ jd, camera: cam, ratio: drawRatio(), clear: skyClear, show: near && state.showDistantMarkers });
+  }
   distantBodies.end(drawRatio(), skyClear);
   if (!state.showDistantMarkers) distantBodies.object.visible = false;
   orbitLines.update({
+    selected: state.target,
     visible: state.showOrbits,
     universe,
     date: state.date,

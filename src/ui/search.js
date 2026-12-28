@@ -25,6 +25,7 @@ function classOf(dest) {
   // A spacecraft's own class is the useful badge: "rover" and "orbiter" tell you
   // what you found, where "craft" tells you what you already typed.
   if (dest.kind === 'craft') return dest.craft?.kind ?? 'craft';
+  if (dest.minor) return dest.minor.replace(' ', '-');
   if (dest.kind !== 'body') return dest.kind;
   const spec = BODY_BY_KEY.get(dest.key);
   if (spec?.parent && spec.parent !== 'sun') return 'moon';
@@ -145,6 +146,7 @@ export function createSearch({ destinations, liveDestinations, resolve, craftSta
      * the name directly above it. The group is what places a star: the galaxy
      * it is in, or the black hole it orbits.
      */
+    if (dest.minor) return dest.subtype;
     const hostsIt = dest.system?.host && dest.system.host !== dest.name;
     if (hostsIt) parts.push(dest.system.host);
     else if (dest.group) parts.push(dest.group);

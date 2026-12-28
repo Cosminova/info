@@ -1,9 +1,10 @@
 import {
-  AdditiveBlending, BufferAttribute, BufferGeometry, Group, LineBasicMaterial, LineLoop, LineSegments, Quaternion, Vector3,
+  AdditiveBlending, BufferAttribute, BufferGeometry, Group, Line, LineBasicMaterial, LineLoop, LineSegments, Quaternion, Vector3,
 } from 'three';
 import { dateToJulianDay, J2000 } from '../astro.js';
 import { heliocentric, PLANETS } from '../solar.js';
 import { exoOrbit, moonOrbit, orbitPath } from './kepler.js';
+import { minorPath } from './minor-orbit.js';
 import { moonOffset } from './real-sky.js';
 import { CHARON_SHARE } from './universe.js';
 
@@ -43,7 +44,7 @@ export function createOrbitLines() {
   let solarBuiltAt = -Infinity;
   let exoFor = null;
 
-  const loop = (points, material) => {
+  const loop = (points, material, closed = true) => {
     const array = new Float32Array(points.length * 3);
     points.forEach((p, i) => {
       array[i * 3] = p.x;
@@ -52,7 +53,7 @@ export function createOrbitLines() {
     });
     const geometry = new BufferGeometry();
     geometry.setAttribute('position', new BufferAttribute(array, 3));
-    const line = new LineLoop(geometry, material);
+    const line = closed ? new LineLoop(geometry, material) : new Line(geometry, material);
     line.frustumCulled = false;
     line.renderOrder = 3;
     group.add(line);
@@ -98,6 +99,7 @@ export function createOrbitLines() {
   });
   const flat = new Quaternion();
   const pairs = new Map();
+  const small = new Map();
   const centreWorld = new Vector3();
   const fromHost = new Vector3();
   const clear = (list) => {
@@ -205,13 +207,25 @@ export function createOrbitLines() {
      * @param {object[]} o.holePairs black holes near the camera that circle something
      * @param {Quaternion} o.facing the camera's own, which the marks turn to
      */
-    update({ visible, universe, date, exoSystem, place, nearHome, holePairs = [], facing = flat, pixelsPerRadian = 700, whereIs }) {
+    update({ visible, universe, date, exoSystem, place, nearHome, holePairs = [], facing = flat, pixelsPerRadian = 700, whereIs, selected = null }) {
       group.visible = visible;
       if (!visible) return;
       // Elements drift over centuries; a rebuild every simulated decade is plenty.
       if (Math.abs(date.getTime() - solarBuiltAt) > 3.15e11) {
         buildSolar(universe, date);
         solarBuiltAt = date.getTime();
+      }
+      // The path of a small body from when it is first visited.
+      for (const state of universe.states.values()) {
+        const { spec } = state;
+        if (!spec.minorOrbit || small.has(spec.key)) continue;
+        const { points, closed } = minorPath(spec.minorOrbit, SEGMENTS * 2, (x, y, z) => new Vector3(x, y, z));
+        const line = loop(points, planetMaterial, closed);
+        small.set(spec.key, line);
+      }
+      for (const [key, line] of small) {
+        line.visible = nearHome && (key === selected || !universe.get(key).spec.minor);
+        if (line.visible) place(line, universe.get('sun').position, null);
       }
       if (exoFor !== exoSystem) buildExo(exoSystem);
       for (const item of solar) {
