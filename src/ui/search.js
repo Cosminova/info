@@ -38,7 +38,7 @@ const MAX_RESULTS = 60;
 const AFTER_PICK_MS = 600;
 
 /** What the badge says: for a star, which kind of star. */
-const badgeText = (dest, kind) => (dest.key === 'sun' ? 'Yellow dwarf' : (dest.kind === 'star' || dest.kind === 'galaxy-cluster') && dest.subtype) || kind.replace('-', ' ');
+const badgeText = (dest, kind) => (dest.key === 'sun' ? 'Yellow dwarf' : (dest.kind === 'star' || dest.kind === 'galaxy-cluster') && dest.subtype) || (dest.kind === 'event' && dest.subtype.replace(/s$/, '')) || kind.replace('-', ' ');
 
 /** Strip what separates the words of a designation, so only the letters remain. */
 const squash = (s) => s.replace(/[\s-]/g, '');
@@ -79,7 +79,7 @@ function score(entry, query, squashedQuery) {
  */
 const standing = (dest) => {
   if (dest.system?.generated || dest.system?.galaxy || dest.generated || dest.cosmic) return -140;
-  return dest.quiet === false || dest.known ? 30 : dest.kind === 'galaxy-cluster' ? 15 : 0;
+  return dest.quiet === false || dest.known ? 30 : dest.kind === 'galaxy-cluster' || dest.kind === 'event' ? 15 : 0;
 };
 
 export function createSearch({ destinations, liveDestinations, resolve, craftStatus, onPick, onAction, prefs }) {

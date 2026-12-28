@@ -892,6 +892,7 @@ export function createExplorerUI(config) {
     { id: 'clusters', label: 'Star clusters', test: (d) => d.kind === 'cluster', chips: bySubtype(CLUSTER_LABELS) },
     { id: 'galaxies', label: 'Galaxies', test: (d) => d.kind === 'galaxy' },
     { id: 'galaxy-clusters', label: 'Galaxy clusters', test: (d) => d.kind === 'galaxy-cluster', chips: [kinds('Groups', 'Galaxy group'), kinds('Clusters', 'Galaxy cluster'), kinds('Superclusters', 'Supercluster')] },
+    { id: 'events', label: 'Events', test: (d) => d.kind === 'event', chips: [kinds('Supernovas', 'Supernovas'), kinds('Collisions', 'Collisions'), kinds('Eclipses', 'Eclipses')] },
     { id: 'craft', label: 'Spacecraft', test: (d) => d.kind === 'craft' },
   ];
   const catalogState = { tab: 'nebulae', chip: null, filter: '', limit: 120 };
@@ -1641,7 +1642,7 @@ export function createExplorerUI(config) {
     }
 
     if (!inspectorPanel.root.hidden) {
-      reconcile(heroSlot, key, () => [portrait(hooks, key, 256, 'obj-portrait')]);
+      reconcile(heroSlot, key, () => (resolved?.kind === 'event' ? [] : [portrait(hooks, key, 256, 'obj-portrait')]));
       inspector.render(described, key);
       inspector.setCapabilities({
         canLand: Boolean(resolved) && hooks.walkable(key),

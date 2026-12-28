@@ -46,6 +46,9 @@ import { prepareOrbit } from './engine/minor-orbit.js';
 import { CometField } from './engine/comets.js';
 import { loadBelt } from './engine/belt.js';
 import { GalaxyClusters } from './engine/galaxy-clusters.js';
+import { EVENT_KM, StarEvents } from './engine/events.js';
+import { Eclipses } from './engine/eclipses.js';
+import { createEventBar } from './ui/event-bar.js';
 import { OldestLight, OLDEST_LIGHT_KM } from './engine/oldest-light.js';
 import { Universe, CHARON_SHARE } from './engine/universe.js';
 import { Planet, worldOptions } from './engine/planet.js';
@@ -512,6 +515,7 @@ const deepObjects = createDeepObjects(data.deepSky, data.notable?.neutron);
  */
 const coreDir = new Vector3();
 function skyLookFrom(cam) {
+  if (atEvent(cam)) return null;
   let look = deepObjects.skyLook(cam);
   for (const galaxy of [cosmos.milkyWay, cosmos.active]) {
     if (!galaxy?.center) continue;
@@ -894,6 +898,29 @@ for (let i = 0; i < data.galaxies.galaxies.length; i++) {
   });
 }
 
+// What happens, rather than what is: stars exploding and colliding, and eclipses.
+const starEvents = new StarEvents((host) => {
+  const i = data.galaxies.galaxies.findIndex((g) => g.id === host);
+  if (i < 0) return null;
+  const g = deepField.galaxyAt(i);
+  return { position: new Vector3(g.x, g.y, g.z), normal: new Vector3(g.normal.x, g.normal.y, g.normal.z), radiusKm: g.radiusKm };
+});
+extras.add(starEvents.group);
+for (const { key, row, kind, world } of starEvents.items.values()) {
+  const distPc = world.length() / PC_KM;
+  addDestination({
+    key, name: row.name, kind: 'event', group: kind.group, subtype: kind.group, detail: row.imagined ? `${kind.label}, imagined` : kind.label,
+    ...(distPc > 3e5 ? { distMpc: distPc / 1e6 } : { distPc }), aka: row.aka, quiet: true,
+  });
+}
+const eclipses = new Eclipses({
+  place: (date) => { state.date = date; universe.update(date); },
+  where: (key) => universe.get(key).position,
+});
+for (const [key, row] of eclipses.byKey) {
+  addDestination({ key, name: row.name, kind: 'event', eclipse: row, group: 'Eclipses', subtype: 'Eclipses', detail: `${row.type}, over ${row.where}`, quiet: true });
+}
+
 const galaxyClusters = new GalaxyClusters(data.clusters, () => data.galaxies.galaxies.map((_, i) => {
   const at = deepField.galaxyAt(i);
   return new Vector3(at.x, at.y, at.z);
@@ -1140,6 +1167,11 @@ function resolveWorld(key) {
   if (!dest) return null;
   if (dest.key === 'cmb') {
     return { key, name: dest.name, position: new Vector3(), radius: OLDEST_LIGHT_KM, kind: 'galaxy-cluster', oldest: true };
+  }
+  if (dest.eclipse) return { ...resolveWorld(dest.eclipse.solar ? 'earth' : 'moon'), name: dest.name };
+  if (dest.kind === 'event') {
+    const event = starEvents.get(key);
+    return { key, name: dest.name, position: event.world.clone(), radius: EVENT_KM, kind: 'event', event, dest };
   }
   if (dest.kind === 'galaxy-cluster') {
     const { cluster } = dest;
@@ -1432,11 +1464,72 @@ function arrivalDirection(resolved, distanceRadii, out) {
   return onCone(toLight, 0.56, sideways, out);
 }
 
+/** Winds the clock to an eclipse, and goes to where its shadow is about to fall. */
+function watchEclipse(key) {
+  const show = eclipses.begin(key);
+  setSimulationDate(show.start);
+  state.timeRate = show.rate;
+  state.playing = true;
+  const { solar } = show.row;
+  selectTarget(solar ? 'earth' : 'moon', { fly: true, mode: 'orbit', from: show.from.clone() });
+}
+
+function endEclipse() {
+  eclipses.end();
+  state.timeRate = 1;
+}
+
+function setSimulationDate(ms) {
+  state.date = new Date(ms);
+  universe.update(state.date);
+  craftField.update(state.date, bodyFrames);
+  craft.invalidateTrajectory();
+  trajectoryDate = state.date.getTime();
+}
+
+/** Whether the camera is at the event being shown, where nothing it will leave behind is there yet. */
+function atEvent(cam) {
+  return Boolean(starEvents.active) && tmpEvent.subVectors(cam, starEvents.active.world).length() < EVENT_KM * 2000;
+}
+
+/** What the caption bar is to show: a star event or an eclipse being watched, or nothing. */
+function eventShow() {
+  const { active } = starEvents;
+  if (active && state.target === active.key) {
+    return {
+      title: `${active.row.name} \u00b7 ${starEvents.stage}`, note: starEvents.note, progress: starEvents.progress, playing: starEvents.playing,
+      toggle: () => { if (starEvents.progress >= 1) starEvents.replay(); else starEvents.playing = !starEvents.playing; },
+      seek: (f) => starEvents.seek(f),
+    };
+  }
+  const eclipse = eclipses.active;
+  if (!eclipse) return null;
+  const now = state.date.getTime();
+  const progress = clamp((now - eclipse.start) / (eclipse.end - eclipse.start), 0, 1);
+  if (progress >= 1 && state.playing && state.timeRate === eclipse.rate) state.playing = false;
+  return {
+    title: `${eclipse.row.name} \u00b7 ${eclipse.row.type}`, note: eclipses.note(now), progress, playing: state.playing,
+    toggle: () => {
+      if (progress >= 1) setSimulationDate(eclipse.start);
+      state.timeRate = eclipse.rate;
+      state.playing = progress >= 1 || !state.playing;
+    },
+    seek: (f) => setSimulationDate(eclipse.start + f * (eclipse.end - eclipse.start)),
+  };
+}
+const eventBar = createEventBar({ getShow: eventShow });
+
 /**
  * `mode` is what the camera is in on arrival. Left out, someone flying free
  * stays flying free and everyone else ends up in orbit.
  */
 function selectTarget(key, { fly = false, duration = 3200, mode = null, onArrive = null, from = null } = {}) {
+  if (eclipses.get(key)) {
+    watchEclipse(key);
+    return;
+  }
+  // Going anywhere else is the end of it.
+  if (eclipses.active && key !== (eclipses.active.row.solar ? 'earth' : 'moon')) endEclipse();
   const roaming = controls.mode === 'roam' || controls.arriveMode === 'roam';
   if (fly && ship.active) setShip(false);
   if (fly) setViewFromEarth(false);
@@ -1459,6 +1552,7 @@ function selectTarget(key, { fly = false, duration = 3200, mode = null, onArrive
   const resolved = resolveWorld(key);
   if (!resolved) return;
   state.target = key;
+  starEvents.show(resolved.kind === 'event' ? key : null);
   if (craftKey) state.craftSelected = craftKey;
   if (state.viewFromEarth && key !== 'earth') {
     controls.lookYaw = 0;
@@ -1483,6 +1577,7 @@ function selectTarget(key, { fly = false, duration = 3200, mode = null, onArrive
       // disk, looking at an orange fog.
       : resolved.kind === 'black-hole' ? resolved.spec?.viewRs ?? 95
       : resolved.kind === 'nebula' ? 2.6
+      : resolved.kind === 'event' ? 3.5
       : resolved.kind === 'cluster' ? 2.2
       : resolved.kind === 'neutron-star' ? 70
       : key === 'sun' || resolved.kind === 'star' || resolved.kind === 'barycenter' ? 12
@@ -1514,6 +1609,8 @@ function selectTarget(key, { fly = false, duration = 3200, mode = null, onArrive
       // disk is lifted over the top of the shadow, and that arc is the whole
       // reason the object looks the way it does.
       arriveFrom = blackHoles.get(resolved.key)?.viewDirection(tmpVector) ?? null;
+    } else if (resolved.kind === 'event') {
+      arriveFrom = resolved.event.from ? tmpVector.copy(resolved.event.from) : null;
     } else if (resolved.kind === 'body') {
       arriveFrom = arrivalDirection(resolved, distanceRadii, tmpVector);
     }
@@ -2141,13 +2238,7 @@ ui = createExplorerUI({
     setViewFromEarth: toggleViewFromEarth,
     tour: startTour,
     saturnRun: startSaturnRun,
-    setDate(value) {
-      state.date = new Date(value);
-      universe.update(state.date);
-      craftField.update(state.date, bodyFrames);
-      craft.invalidateTrajectory();
-      trajectoryDate = state.date.getTime();
-    },
+    setDate(value) { setSimulationDate(value); },
     setView,
     setQualityPreset(preset) {
       quality.setPreset(preset);
@@ -2583,6 +2674,7 @@ function exoFlux(luminositySol, au) {
  * their moons strung out as sparks round the star.
  */
 const tmpDot = new Vector3();
+const tmpEvent = new Vector3();
 /** Disc size, in pixels, past which a world needs no glow to be seen. */
 const GLOW_GONE_PX = 44;
 /** How bright the band of the Milky Way is: as in a long exposure under a dark sky. */
@@ -2913,6 +3005,10 @@ function floorBeforeControls(resolved, now) {
   // the Magellanic Clouds but never go into them, among their stars.
   if (resolved.kind === 'galaxy' || resolved.kind === 'galaxy-cluster') {
     controls.minDistanceRadii = resolved.oldest ? 0.02 : 1e-9;
+    return;
+  }
+  if (resolved.kind === 'event') {
+    controls.minDistanceRadii = 0.02;
     return;
   }
   if (resolved.kind === 'craft') {
@@ -3257,7 +3353,8 @@ function updateRoamFrame() {
   // the galaxies the next galaxy. Held to the solar system's scale, as it was,
   // the nearest star was half a year's flight away.
   const starKm = neighbourhood.star?.world.distanceTo(controls.worldPosition) ?? Infinity;
-  controls.roamReferenceKm = Math.max(Math.min(bestSurface, neighbourhood.spaceKm, starKm), 0.05);
+  const eventKm = starEvents.active ? starEvents.active.world.distanceTo(controls.worldPosition) + EVENT_KM * 0.1 : Infinity;
+  controls.roamReferenceKm = Math.max(Math.min(bestSurface, neighbourhood.spaceKm, starKm, eventKm), 0.05);
   roamSurfaceKm = bestSurface;
   roamNearest.key = bestKey;
   roamNearest.position = bestPos;
@@ -4562,7 +4659,7 @@ function frame(now) {
       // An occulter with an atmosphere refracts a little reddened sunlight into
       // its own shadow, which is what keeps an eclipsed body visible. An airless
       // one casts a shadow that is simply dark.
-      if (otherSpec.atmosphere) umbraLight = UMBRA_REFRACTED_LIGHT;
+      if (otherSpec.atmosphere) umbraLight = UMBRA_REFRACTED_LIGHT * (eclipses.active ? 9 : 1); // exposed for the red Moon, as a photograph is
       tmpVector.copy(otherState.position).sub(bodyState.position).applyQuaternion(inverse);
       if (depth >= bestDepth) {
         // Demote the previous best rather than dropping it.
@@ -4856,9 +4953,19 @@ function frame(now) {
     pixelRatio: drawRatio(),
     exposure: state.exposure,
     steps: platform.mobile ? 28 : 44,
-    visible: state.showNebulae !== false,
+    // What a supernova left is not there yet while it is still going off.
+    visible: state.showNebulae !== false && !atEvent(cam),
     sky: skyClear,
   });
+  if (starEvents.active) {
+    const { key, world } = starEvents.active;
+    placeRelative(starEvents.group, world, key);
+    starEvents.update({
+      // Held at the start until you are there to see it.
+      dt: controls.flying ? 0 : dt, cameraLocal: tmpEvent.copy(starEvents.group.position).negate(), cameraQuaternion: camera.quaternion,
+      pixelsPerRadian, steps: platform.mobile ? 34 : 56,
+    });
+  }
   skyTint.set(skyLookFrom(cam));
 
   const viewingGalaxy = resolved?.kind === 'galaxy';
@@ -5013,6 +5120,7 @@ function frame(now) {
 
   smoothedFps = smoothedFps * 0.92 + (1 / Math.max(dt, 1e-4)) * 0.08;
 
+  eventBar.frame();
   ui.frame({
     dt,
     resolved,
@@ -5123,13 +5231,9 @@ window.cosminova = {
   get exoSystem() {
     return exoSystem;
   },
-  setDate(value) {
-    state.date = new Date(value);
-    universe.update(state.date);
-    craftField.update(state.date, bodyFrames);
-    craft.invalidateTrajectory();
-    trajectoryDate = state.date.getTime();
-  },
+  setDate(value) { setSimulationDate(value); },
+  starEvents,
+  eclipses,
   // Exposed like the renderer and the controls are, so a check can ask whether
   // the music actually stopped rather than only whether the preference that
   // ought to stop it changed.

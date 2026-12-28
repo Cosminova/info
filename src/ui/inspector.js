@@ -263,6 +263,21 @@ export function describe(resolved, context = {}) {
     return { title: resolved.name, className: '', badge: 'Oldest light', kind: 'galaxy', rows };
   }
 
+  if (resolved.kind === 'event') {
+    const { row, kind } = resolved.event;
+    add('Class', kind.type === kind.label ? kind.type : `${kind.label}, ${kind.type}`, true);
+    if (row.aka?.length) add('Also known as', row.aka.join(', '), true);
+    add('When', row.when, true);
+    const ly = (row.distPc * 3.26156);
+    add('Light travel', ly > 1e6 ? `${num(ly / 1e6, 1)} million years` : `${num(ly)} years`);
+    if (row.hostName ?? row.host) add('In', row.hostName ?? row.host, true);
+    if (row.left) add('Left behind', row.left, true);
+    if (row.note) add('Note', row.note, true);
+    add('Scale', 'Squeezed. A real blast grows a million times bigger than the star it came from, so star and blast are not drawn to one scale.', true);
+    add('Data', row.imagined ? 'Imagined: this has not happened yet' : 'Place and date observed; appearance procedural', true);
+    return { title: resolved.name, className: kind.label, kind: 'event', rows };
+  }
+
   if (resolved.kind === 'galaxy-cluster') {
     const { row, label, type } = resolved.cluster;
     if (row.z > 0.1) {

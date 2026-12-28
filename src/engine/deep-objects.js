@@ -298,7 +298,14 @@ function orientation(rnd) {
  * whole octave costs one fetch, which is what makes ray-marching a cloud at
  * full resolution affordable.
  */
-function noiseTexture(size = 64, cells = 8) {
+let sharedNoise = null;
+/** Four independent fields of smooth noise that tile, made once and shared. */
+export function noiseTexture() {
+  sharedNoise ??= makeNoise();
+  return sharedNoise;
+}
+
+function makeNoise(size = 64, cells = 8) {
   const rnd = random(1234567);
   const lattice = new Float32Array(cells * cells * cells * 4);
   for (let i = 0; i < lattice.length; i++) lattice[i] = rnd();
