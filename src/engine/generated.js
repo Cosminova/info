@@ -1,8 +1,9 @@
 import { Vector3 } from 'three';
 import { hashName, rng } from './classify.js';
+import { inventMoons, outerPlanets, skipMoonDraws } from './fuller-systems.js';
 import { AU_KM, MPC_KM } from './units.js';
 
-const LETTERS = 'bcdefgh';
+const LETTERS = 'bcdefghijk';
 const GREEK = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta'];
 
 /**
@@ -20,52 +21,21 @@ function inventPlanets(random, host, teff) {
   for (let p = 0; p < nPlanets; p++) {
     aAu *= 1.5 + random() * 1.1;
     const radiusEarth = 0.4 + random() * (random() > 0.65 ? 11 : 2.4);
-    // Satellite systems come out of two processes, and the solar system
-    // shows both: a handful of large regular moons accreted in the
-    // circumplanetary disc, plus a long tail of captured and collisional
-    // moonlets that never grew. A giant gets both and ends up with dozens;
-    // a small rocky planet usually gets nothing, and occasionally gets one
-    // large moon from a giant impact. So systems do not all look alike.
-    const giant = radiusEarth > 3;
-    const regular = giant
-      ? 1 + Math.floor(random() * 5)
-      : radiusEarth > 1.2
-        ? (random() > 0.5 ? 1 + Math.floor(random() * 2) : 0)
-        : random() > 0.86
-          ? 1
-          : 0;
-    const moonlets = giant
-      ? Math.floor(random() ** 2 * 24)
-      : Math.floor(random() ** 3 * 5);
-    const moonList = [];
-    for (let m = 0; m < regular + moonlets; m++) {
-      const isRegular = m < regular;
-      moonList.push({
-        name: `${host} ${LETTERS[p]}${m + 1}`,
-        // Moon masses follow a steep power law, so a cube of a uniform
-        // draw: mostly moonlets a few kilometres across, rarely something
-        // the size of Titan. Captured bodies never reach that size at all.
-        radiusEarth: isRegular
-          ? 0.02 + 0.4 * random() ** 3
-          : 0.0004 + 0.02 * random() ** 3,
-        aAu: (0.0008 + random() * (isRegular ? 0.004 : 0.02)) * (m + 1),
-        periodDays: 1.2 + random() * (isRegular ? 18 : 300),
-        // Moonlets are usually captured, and captured orbits are inclined
-        // and often retrograde.
-        inclinationDeg: isRegular ? random() * 2 : random() * 180,
-      });
-    }
+    const name = `${host} ${LETTERS[p]}`;
+    skipMoonDraws(random, radiusEarth, [24, 5]);
+    const massEarth = radiusEarth ** 3 * (0.6 + random());
     planets.push({
-      name: `${host} ${LETTERS[p]}`,
+      name,
       aAu,
       periodDays: 365 * Math.pow(aAu, 1.5),
       radiusEarth,
-      massEarth: radiusEarth ** 3 * (0.6 + random()),
+      massEarth,
       equilibriumK: 0.7 * teff * Math.sqrt(0.00465047 / (2 * aAu)),
-      moons: moonList,
+      moons: inventMoons(name, { radiusEarth, massEarth, aAu }, 1),
     });
   }
-  return planets;
+  const lumSol = (teff / 5772) ** 4;
+  return outerPlanets(planets, { host, massSol: 1, lumSol, most: LETTERS.length, nameOf: (k) => `${host} ${LETTERS[k]}` });
 }
 
 /**

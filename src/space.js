@@ -1145,7 +1145,7 @@ function resolveWorld(key) {
     }
     const planet = exoSystem.planets.find((item) => item.spec.key === key);
     if (planet?.world) {
-      return { key, name: planet.spec.name, position: planet.world, radius: planet.spec.radiusKm, kind: 'body', spec: planet.spec, generated: Boolean(exoSystem.system.generated) };
+      return { key, name: planet.spec.name, position: planet.world, radius: planet.spec.radiusKm, kind: 'body', spec: planet.spec, generated: Boolean(invented(exoSystem.system) || planet.modeled) };
     }
     const moon = exoSystem.moons.find((item) => item.spec.key === key);
     if (moon?.world) {
@@ -1199,7 +1199,7 @@ function resolveWorld(key) {
   if (dest.kind === 'exo-planet') {
     const item = exoSystem?.planets.find((p) => p.spec.name === dest.planetName);
     if (item?.world) {
-      return { key, name: dest.name, position: item.world, radius: item.spec.radiusKm, kind: 'body', spec: item.spec, generated: Boolean(dest.system?.generated) };
+      return { key, name: dest.name, position: item.world, radius: item.spec.radiusKm, kind: 'body', spec: item.spec, generated: Boolean(invented(dest.system) || item.modeled) };
     }
     const moon = exoSystem?.moons.find((m) => m.spec.name === dest.planetName);
     if (moon?.world) {
@@ -1456,6 +1456,15 @@ function arrivalDirection(resolved, distanceRadii, out) {
   }
 
   if (!toLight) return null;
+  // Round a star that goes round a black hole, over the ground that has both
+  // of them in its sky, since that is where a walk from here comes down.
+  const hole = local && blackHoles.get(`bh:${exoSystem.system?.hole}`);
+  if (hole) {
+    const toHole = tmpArrivalC.subVectors(hole.world, exoSystem.position).normalize();
+    const apart = toHole.angleTo(toLight);
+    // On opposite sides of the sky, it is dusk with the hole just risen.
+    return onCone(toLight, Math.max(Math.min(apart * 0.5, 1.1), apart - 1.36), toHole, out);
+  }
   // Nothing to frame it against, so this is only about the light: a gibbous
   // phase, tipped so the star clears the body's limb and stays in shot.
   const sideways = tmpArrivalC.crossVectors(UP, toLight);
@@ -1611,6 +1620,9 @@ function selectTarget(key, { fly = false, duration = 3200, mode = null, onArrive
       arriveFrom = blackHoles.get(resolved.key)?.viewDirection(tmpVector) ?? null;
     } else if (resolved.kind === 'event') {
       arriveFrom = resolved.event.from ? tmpVector.copy(resolved.event.from) : null;
+    } else if (resolved.kind === 'nebula') {
+      // From our side, which is the side its photograph was taken from.
+      arriveFrom = tmpVector.copy(resolved.position).negate().normalize();
     } else if (resolved.kind === 'body') {
       arriveFrom = arrivalDirection(resolved, distanceRadii, tmpVector);
     }
@@ -1661,6 +1673,10 @@ function maybeLoadExo(key) {
   if (exoSystem?.system.host === system.host) return;
   unloadExo();
   exoSystem = new ExoSystem(system);
+  // What a first visit added to what is known there can be looked up as well.
+  for (const planet of system.planets) {
+    if (planet.modeled) addLive({ key: exoKey(planet.name), name: planet.name, kind: 'exo-planet', group: system.host, system, planetName: planet.name });
+  }
   // The point that stood for this star in the sky gives way to the star.
   const point = starPoints.get(key) ?? starPoints.get(`star:${system.host}`);
   if (point?.kind === 'gen') cosmos.hideStar(point.seed);
@@ -2290,7 +2306,7 @@ ui = createExplorerUI({
       const dest = destByKey.get(key);
       if (dest?.cosmic) {
         const g = dest.cosmic;
-        return { generated: true, morph: `${galaxyType(g.morph)}, uncharted`, d: g.center.distanceTo(universe.get('sun').position) / (PC_KM * 1e6), radiusKm: g.radiusKm };
+        return { generated: true, morph: galaxyType(g.morph), d: g.center.distanceTo(universe.get('sun').position) / (PC_KM * 1e6), radiusKm: g.radiusKm };
       }
       if (dest?.galaxyIndex === undefined) return null;
       return { ...data.galaxies.galaxies[dest.galaxyIndex], radiusKm: deepField.galaxyAt(dest.galaxyIndex)?.radiusKm };
@@ -3064,11 +3080,23 @@ function nearestExoBody() {
   return best;
 }
 
+/** The Sun is magnitude -26.7 at 1 AU, and the eye finds things down to -4 in a noon sky. */
+const DAY_LIMIT_MAG = -4;
+
+/** Whether a black hole is bright enough, or big enough and glowing, to see in a daytime sky. */
+function showsByDay(key, hole) {
+  // The hole a world goes round is its sun.
+  if (exoSystem?.suns.some((sun) => sun.key === key)) return true;
+  if ((hole.spec.brightness ?? 1) < 0.1) return false;
+  return apparentMagnitude(hole.luminositySol, hole.group.position.length()) < DAY_LIMIT_MAG;
+}
+
 function veilSky(day) {
   if (day) {
     for (const object of [...cosmos.underlay, ...cosmos.objects, ...deepField.objects, deepObjects.group, distantBodies.object,
-      // The hole a world goes round is its sun, and shows by day like one.
-      ...[...blackHoles].filter(([key]) => !exoSystem?.suns.some((sun) => sun.key === key)).map(([, hole]) => hole.group)]) {
+      ...[...blackHoles].filter(([key, hole]) => !showsByDay(key, hole)).map(([, hole]) => hole.group)]) {
+      // The stars themselves fade one by one, the bright ones last.
+      if (object === deepField.stars || object === cosmos.starPoints) continue;
       if (object.visible) {
         object.visible = false;
         veiled.add(object);
@@ -3441,6 +3469,11 @@ function addLive(entry) {
   return entry;
 }
 
+/** Whether a system came out of the generators rather than a catalogue. */
+function invented(system) {
+  return Boolean(system && (system.generated || system.galaxy || system.hole));
+}
+
 function registerLiveSystem(system, hostGroup) {
   addLive({ key: `star:${system.host}`, name: system.host, kind: 'star', group: hostGroup, system, generated: true });
   for (const planet of system.planets) {
@@ -3506,6 +3539,27 @@ function nearestRealSystem(world) {
   return { kind: 'real', dest: best.dest, world: best.world, distanceKm: bestKm };
 }
 
+/**
+ * What a star nobody has been to yet is called, and what kind it is: the same
+ * as it will be on arrival, since both come out of its seed.
+ */
+const unmet = new Map();
+function unmetStar(c) {
+  const id = starIdentity(c);
+  let entry = unmet.get(id);
+  if (!entry) {
+    const system = c.kind === 'gen'
+      ? inventStarSystem(c.seed, { absMag: c.absMag, world: c.world, region: c.galaxy?.name })
+      : inventForCatalogStar(id, { name: c.name ?? designation(c.kind === 'hyg' ? 'HYG' : 'Gaia DR3', c.world), absMag: c.absMag, world: c.world, bv: c.bv });
+    entry = { name: system.host, kind: starClass({ spect: system.spect, cls: system.starClass, massSol: system.massSol, teff: system.teff, radiusSol: system.radiusSol }) };
+    if (unmet.size > 300) unmet.clear();
+    unmet.set(id, entry);
+  }
+  return entry;
+}
+
+const GALAXY_KINDS = { E: 'Elliptical galaxy', S0: 'Lenticular galaxy', Sb: 'Spiral galaxy', Sc: 'Spiral galaxy', SBb: 'Barred spiral galaxy', SBc: 'Barred spiral galaxy', Irr: 'Irregular galaxy', Sm: 'Irregular galaxy' };
+
 function starName(c) {
   if (c.kind === 'real') return c.dest.name;
   const key = liveStarKeys.get(starIdentity(c));
@@ -3513,7 +3567,7 @@ function starName(c) {
   if (c.kind === 'hyg') return catalogDests.get(c.index)?.name ?? designation('HYG', c.world);
   if (c.kind === 'gaia') return designation('Gaia DR3', c.world);
   if (c.kind === 'member') return c.name;
-  return 'Uncharted star';
+  return unmetStar(c).name;
 }
 
 function starIdentity(c) {
@@ -3552,7 +3606,7 @@ function registerStar(c) {
       // sharing one, a click on it flew you to the first.
       let system = invent('');
       for (let i = 0; i < 24 && nameTaken(system); i++) system = invent(` ${String.fromCharCode(66 + i)}`);
-      registerLiveSystem(system, c.kind === 'gen' ? (c.galaxy?.name ?? 'Uncharted stars') : c.cluster?.spec.name ?? 'Nearby stars');
+      registerLiveSystem(system, c.kind === 'gen' ? (c.galaxy?.name ?? 'Distant stars') : c.cluster?.spec.name ?? 'Nearby stars');
       key = `star:${system.host}`;
     }
     liveStarKeys.set(identity, key);
@@ -3652,7 +3706,7 @@ function updateNeighbourhood(now, lookOnly = false) {
   }
   for (const g of cosmos.nearbyGalaxies(probe, 16)) {
     nearGalaxy(g.name, g.center.distanceTo(probe), g.radiusKm, g.key);
-    addLive({ key: g.key, name: g.name, kind: 'galaxy', group: 'Uncharted galaxies', cosmic: g });
+    addLive({ key: g.key, name: g.name, kind: 'galaxy', group: 'Distant galaxies', cosmic: g });
   }
   const inGalaxy = cosmos.active && cosmos.active.center.distanceTo(probe) < cosmos.active.radiusKm * 1.5;
   for (let i = 0, n = data.galaxies.galaxies.length; i < n; i++) {
@@ -3788,7 +3842,8 @@ function pickAt(clientX, clientY) {
   if (named.solid && (!best || best.score > 5)) best = { key: named.solid, score: 0 };
   if (!best) best = named.area;
   if (!best) return null;
-  best.name = best.key ? resolveWorld(best.key)?.name : nameOfDot(best.dot);
+  if (best.key) best.name = resolveWorld(best.key)?.name;
+  else Object.assign(best, aboutDot(best.dot));
   return best;
 }
 
@@ -3807,11 +3862,17 @@ function galaxyUnder(clientX, clientY, area) {
   return best;
 }
 
-function nameOfDot(dot) {
-  if (dot.kind === 'galaxy') return dot.frame.name;
-  if (dot.kind === 'field') return 'Uncharted galaxy';
+/** The name of something picked that is not a destination yet, and the kind of thing it is. */
+function aboutDot(dot) {
+  if (dot.kind === 'galaxy') return { name: dot.frame.name, className: GALAXY_KINDS[galaxyType(dot.frame.morph)] };
+  if (dot.kind === 'field') {
+    const { name, morph } = cosmos.fieldGalaxy(dot.id, dot.level, dot.record);
+    return { name, className: GALAXY_KINDS[morph] };
+  }
   const real = dot.kind === 'gen' ? null : nearestRealSystem(dot.world);
-  return real && real.distanceKm < 0.05 * PC_KM ? real.dest.name : starName(dot);
+  if (real && real.distanceKm < 0.05 * PC_KM) return { name: real.dest.name, className: real.dest.subtype };
+  const known = dot.kind === 'hyg' ? catalogDests.get(dot.index) : destByKey.get(liveStarKeys.get(starIdentity(dot)));
+  return { name: starName(dot), className: known?.subtype ?? unmetStar(dot).kind };
 }
 
 /** Where on screen something picked is drawn, and how big, in CSS pixels. */
@@ -4145,7 +4206,7 @@ function pickDot(clientX, clientY) {
 function destinationForDot(dot) {
   if (dot.kind === 'galaxy' || dot.kind === 'field') {
     const g = dot.kind === 'field' ? cosmos.pinFieldGalaxy(dot.id, dot.level, dot.world, dot.record) : dot.frame;
-    addLive({ key: g.key, name: g.name, kind: 'galaxy', group: 'Uncharted galaxies', cosmic: g });
+    addLive({ key: g.key, name: g.name, kind: 'galaxy', group: 'Distant galaxies', cosmic: g });
     return g.key;
   }
   // A survey star that is a known planetary system is that system.
@@ -4931,7 +4992,7 @@ function frame(now) {
       pixelRatio: drawRatio(),
       exposure: state.exposure,
     });
-    if (exoSystem?.key === key) {
+    if (exoSystem && (exoSystem.key === key || showsByDay(key, hole))) {
       const front = nearestExoBody();
       const at = front && tmpHoleFront.copy(front.planet.group.position);
       const away = at?.length() ?? 0;
@@ -4997,10 +5058,12 @@ function frame(now) {
     cameraWorld: cam,
     pixelRatio: drawRatio(),
     sunDistanceKm: fromSun,
-    limitMagnitude: Math.min(7.2 + 2.5 * Math.log10(magnification), 21),
+    // A bright sky takes the faint ones first: by noon only what outshines it
+    // is left, which is how a neighbouring sun is seen by day.
+    limitMagnitude: DAY_LIMIT_MAG + (Math.min(7.2 + 2.5 * Math.log10(magnification), 21) - DAY_LIMIT_MAG) * starsLeft,
     gain: (viewingGalaxy
       ? 0.1
-      : 0.05 / (1 + (targetRadius / Math.max(controls.distanceKm, 1)) * 10)) * starsLeft,
+      : 0.05 / (1 + (targetRadius / Math.max(controls.distanceKm, 1)) * 10)) * (1 + 3 * (1 - starsLeft)),
     focusGalaxyIndex: viewingGalaxy ? destByKey.get(state.target)?.galaxyIndex ?? -1 : -1,
     veil: starsLeft,
     viewPxPerRad: renderer.domElement.clientHeight
@@ -5009,7 +5072,7 @@ function frame(now) {
 
   if (state.showMilkyWay === false) deepField.milkyWay.points.visible = false;
 
-  oldestLight.update(cam);
+  oldestLight.update(cam, Boolean(resolved?.oldest));
   cosmos.update({
     cameraWorld: cam,
     pixelRatio: drawRatio(),

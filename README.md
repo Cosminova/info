@@ -837,4 +837,7 @@ Brunier (ESO). Planetary elements from JPL; lunar theory from ELP2000 as
 presented in Meeus, *Astronomical Algorithms*. Spacecraft trajectories from the
 [JPL Horizons](https://ssd.jpl.nasa.gov/horizons/) system, Solar System Dynamics
 group, Jet Propulsion Laboratory. Landing site coordinates from LROC and HiRISE
-imagery as published by the Lunar and Planetary Institute and the USGS.
+imagery as published by the Lunar and Planetary Institute and the USGS. Nebulae are
+shaped from photographs on Wikimedia Commons (public domain, CC0 and CC BY), cropped
+and with their stars removed; each one's author and licence are listed in
+`src/engine/nebula-photos.js` and shown in its panel.

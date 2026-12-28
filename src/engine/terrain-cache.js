@@ -115,6 +115,23 @@ export const CACHE_GLSL = /* glsl */ `
     return mix(mix(h00, h10, f.x), mix(h01, h11, f.x), f.y);
   }
 
+  // The same without the creases blending four heights leaves along every row
+  // of texels, which a low sun picks out as lines across the edge of a shadow.
+  float cacheSmooth(vec2 g, int level) {
+    vec2 s = g / cacheTexel(level);
+    vec2 i0 = floor(s);
+    vec2 f = s - i0;
+    vec2 w0 = 0.5 * (1.0 - f) * (1.0 - f);
+    vec2 w2 = 0.5 * f * f;
+    vec2 w1 = 1.0 - w0 - w2;
+    ivec2 a = cacheCell(i0 - 1.0, level);
+    ivec2 b = cacheCell(i0, level);
+    ivec2 c = cacheCell(i0 + 1.0, level);
+    #define ROW(y) (w0.x * texelFetch(uCacheHeight, ivec2(a.x, y), 0).r + w1.x * texelFetch(uCacheHeight, ivec2(b.x, y), 0).r + w2.x * texelFetch(uCacheHeight, ivec2(c.x, y), 0).r)
+    return w0.y * ROW(a.y) + w1.y * ROW(b.y) + w2.y * ROW(c.y);
+    #undef ROW
+  }
+
   // (slope along E, slope along N, bright marks, dark marks)
   vec4 cacheRelief(vec2 g, int level, out float height) {
     ivec2 a;
@@ -140,6 +157,9 @@ export const CACHE_GLSL = /* glsl */ `
    * it. Steps grow geometrically and read coarser levels as they go, so the
    * march reaches kilometres in a couple of dozen fetches.
    */
+  // The part of that shadow thrown by things further off than a few strides.
+  float gFarShadow = 0.0;
+  const float FAR_SHADOW_KM = 0.006;
   float cacheShadow(vec2 g, vec3 dir, float h0, vec2 slope, int level) {
     float sinEl = dot(uSunDir, dir);
     vec3 sunFlat = uSunDir - dir * sinEl;
@@ -149,10 +169,11 @@ export const CACHE_GLSL = /* glsl */ `
     sun2 /= max(length(sun2), 1e-9);
     float tanEl = sinEl / cosEl;
     // Ground turned away from the sun is unlit whatever stands in the way.
-    if (dot(slope, sun2) / uRadius >= tanEl) return 0.0;
+    bool away = dot(slope, sun2) / uRadius >= tanEl;
 
     float dist = cacheTexel(level) * 1.5;
     float clearance = 1e9;
+    float farClearance = 1e9;
     // The point's own height is re-read at whichever level the step reads, so
     // each comparison is between two heights built the same way. Coarser levels
     // carry fewer small craters and sit higher or lower by their depth, and
@@ -174,7 +195,7 @@ export const CACHE_GLSL = /* glsl */ `
       if (!cacheUsable(l)) break;
       if (l != startLevel) {
         startLevel = l;
-        start = l == level ? h0 : cacheHeight(g, l);
+        start = cacheSmooth(g, l);
         // A texel's worth of slack, so a lit slope does not shadow itself
         // through the filtering of its own heights.
         bias = cacheTexel(l) * uRadius * 0.35;
@@ -183,20 +204,21 @@ export const CACHE_GLSL = /* glsl */ `
       // Past here the light passes over anything that could stand in its way.
       if (tanEl * run + run * run / (2.0 * uRadius) > 10.0) break;
       // Less the fall of the ground away from this point's horizon plane.
-      // Far along, the penumbra below is wider than half a texel of slope, so
-      // the nearest texel does as well as four filtered ones. Much sooner than
-      // this and the edge of a hill's shadow came out as a flight of steps.
-      float ground = (k < 16 || uTestWorld > 0.5) ? cacheHeight(q, l)
-        : texelFetch(uCacheHeight, cacheCell(floor(q / cacheTexel(l)), l), 0).r;
+      // Filtered all the way out: from the nearest texel alone a tall peak's
+      // shadow came out as a flight of steps.
+      float ground = k < 12 ? cacheSmooth(q, l) : cacheHeight(q, l);
       float rise = ground - start - bias - run * run / (2.0 * uRadius);
       // Clearance in units of the penumbra, widened by how far this level's
       // filtered heights can be trusted at this distance.
-      float spread = sunSpread + (uTestWorld > 0.5 ? 1.5 : 0.9) * cacheTexel(l) / dist;
-      clearance = min(clearance, (tanEl - rise / run) / spread);
-      if (clearance < -1.0) break;
+      float spread = sunSpread + 1.5 * cacheTexel(l) / dist;
+      float clear = (tanEl - rise / run) / spread;
+      clearance = min(clearance, clear);
+      if (run > FAR_SHADOW_KM) farClearance = min(farClearance, clear);
+      if (farClearance < -1.0) break;
       dist *= grow;
     }
-    return 1.0 - smoothstep(-1.0, 1.0, clearance);
+    gFarShadow = 1.0 - smoothstep(-1.0, 1.0, farClearance);
+    return away ? gFarShadow : 1.0 - smoothstep(-1.0, 1.0, clearance);
   }
 
   /**
@@ -211,11 +233,9 @@ export const CACHE_GLSL = /* glsl */ `
       int l = level + k;
       if (!cacheUsable(l) || cacheReach(g, l) > 0.9) break;
       float t = cacheTexel(l);
-      vec2 s = g / t;
-      float around = texelFetch(uCacheHeight, cacheCell(floor(s + vec2(2.5, 0.8)), l), 0).r
-        + texelFetch(uCacheHeight, cacheCell(floor(s + vec2(-2.5, -0.8)), l), 0).r
-        + texelFetch(uCacheHeight, cacheCell(floor(s + vec2(-0.8, 2.5)), l), 0).r
-        + texelFetch(uCacheHeight, cacheCell(floor(s + vec2(0.8, -2.5)), l), 0).r;
+      // Filtered, or every texel is a square of its own shade.
+      float around = cacheHeight(g + vec2(2.5, 0.8) * t, l) + cacheHeight(g + vec2(-2.5, -0.8) * t, l)
+        + cacheHeight(g + vec2(-0.8, 2.5) * t, l) + cacheHeight(g + vec2(0.8, -2.5) * t, l);
       standing += (cacheHeight(g, l) - around * 0.25) / (2.6 * t * uRadius);
       weight += 1.0;
     }

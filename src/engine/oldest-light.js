@@ -3,8 +3,9 @@ import { BackSide, Mesh, ShaderMaterial, SphereGeometry, TextureLoader, Vector3 
 /**
  * The cosmic microwave background: the light let go when the universe was
  * 380,000 years old, on the sphere it has come from. Behind every galaxy there
- * is, and seen only once the camera is out among the furthest of them. The map
- * is NASA's own (WMAP, nine years), in its usual false colour.
+ * is. No eye could see it, being microwaves, so it is a map to be looked at and
+ * not part of any sky: drawn only for someone who has chosen it to look at. The
+ * map is NASA's own (WMAP, nine years), in its usual false colour.
  */
 
 const MPC_KM = 3.0856775814913673e19;
@@ -54,9 +55,10 @@ export class OldestLight {
     this.mesh.visible = false;
   }
 
-  update(cameraKm) {
+  /** @param {boolean} chosen whether it is what is being looked at */
+  update(cameraKm, chosen) {
     const out = cameraKm.length();
-    const t = Math.min(1, Math.max(0, (out - BEGINS_KM) / (FULL_KM - BEGINS_KM)));
+    const t = !chosen ? 0 : Math.min(1, Math.max(0, (out - BEGINS_KM) / (FULL_KM - BEGINS_KM)));
     if (t > 0 && !this.asked) {
       // Fetched the first time anyone gets this far.
       this.asked = true;

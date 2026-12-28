@@ -967,8 +967,8 @@ export class BlackHole {
     else u.uFront.value.set(0, 1, 0, 2);
     u.uFrontSolid.value = direction ? Math.cos(solidRadius) : 2;
     u.uVeil.value = veil;
-    // No star shows by day, not even the ones that go round it.
-    if (this.orbiters && veil > 0.6) this.orbiters.points.visible = false;
+    // By day only the brightest of the stars that go round it are left.
+    if (this.orbiters) this.orbiters.material.uniforms.uGain.value *= 1 - 0.995 * veil;
   }
 
   update({ cameraLocal, time, simSeconds = 0, visible = true, pixelsPerRadian = 0, pixelRatio = 1, exposure = 1 }) {

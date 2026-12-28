@@ -6,6 +6,7 @@ import { inventGeology } from './geology.js';
 import { createRings } from './rings.js';
 import { proceduralCraft } from './craft-missions.js';
 import { Planet } from './planet.js';
+import { fillOut } from './fuller-systems.js';
 import { exoOrbit, moonOrbit, orbitOffset } from './kepler.js';
 import { bodyFor, describeSun, starBody } from './compact.js';
 import { AU_KM, equatorialToEcliptic, SOLAR_RADIUS_KM } from './units.js';
@@ -322,6 +323,7 @@ export class ExoSystem {
       BC: c && centre(b.key, [b, c]),
       all: centre(this.key, this.suns),
     };
+    fillOut(system, this.companion);
     this.planets = [];
     this.moons = [];
     for (const entry of system.planets) {
@@ -342,7 +344,7 @@ export class ExoSystem {
         spec.orbitDays = 365.25 * Math.sqrt(spec.aAu ** 3 / Math.max((system.massSol || 1) + this.companion.massSol, 0.1));
       }
       const planet = new Planet(spec);
-      const item = { spec, planet, centre, angle0: hashAngle(entry.name), moons: [] };
+      const item = { spec, planet, centre, angle0: hashAngle(entry.name), moons: [], modeled: Boolean(entry.modeled) };
       // Giants out past where ice survives; a hot Jupiter's would have boiled off.
       // A rocky world keeps one now and then too, from a moon torn apart.
       const ringed = ringedWorld(spec, entry.name);

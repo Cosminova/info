@@ -750,7 +750,8 @@ export function createExplorerUI(config) {
           el('p', { class: 'prose is-credits', text:
             'Imagery: NASA/GSFC/Arizona State University (LROC, LOLA), NASA/JPL/USGS, Solar System Scope (CC BY 4.0). '
             + 'Stars: HYG v4.1. Galaxies: UNGC, Cosmicflows-3, RC3. Named stars: Wikipedia (CC BY-SA 4.0). Pulsars: ATNF catalogue and McGill magnetar catalogue. Exoplanets: NASA Exoplanet Archive. Milky Way '
-            + 'panorama: ESO/S. Brunier.' }),
+            + 'panorama: ESO/S. Brunier. Nebulae: photographs from Wikimedia Commons, credited in each one\u2019s panel. '
+            + 'Oldest light: NASA/WMAP.' }),
         ]),
         el('div', {}, [
           /*
@@ -1684,7 +1685,8 @@ export function createExplorerUI(config) {
           hover.style.top = `${spot.y}px`;
           hoverBox.style.width = `${size}px`;
           hoverBox.style.height = `${size}px`;
-          text(hoverName, hit.name ?? '');
+          const kind = hit.className ?? (hit.key ? describeFor(hit.key, hooks.resolveWorld(hit.key))?.className : null);
+          text(hoverName, [hit.name, kind].filter(Boolean).join(' \u00b7 '));
           show(hover, true);
         } else {
           show(hover, false);

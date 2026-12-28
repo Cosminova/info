@@ -11,6 +11,8 @@ import {
   LineBasicMaterial,
   LineSegments,
   LinearFilter,
+  Matrix3,
+  Matrix4,
   Mesh,
   OneFactor,
   OneMinusSrcAlphaFactor,
@@ -24,6 +26,8 @@ import {
 } from 'three';
 import { equatorialToVector } from '../astro.js';
 import { colorIndexToLinearRgb } from '../color.js';
+import { gasMaterial, nebulaPhoto, skyFrame } from './nebula-gas.js';
+import { NEBULA_PHOTOS } from './nebula-photos.js';
 import { equatorialToEcliptic, PC_KM } from './units.js';
 
 /**
@@ -32,8 +36,10 @@ import { equatorialToEcliptic, PC_KM } from './units.js';
  *
  * Positions are J2000 right ascension and declination in degrees and distances
  * in parsecs; radii are physical, in parsecs, roughly half the extent the
- * object is usually quoted at. The look of each is procedural, set by its type
- * and a few colours, so these are recognisable kinds rather than portraits.
+ * object is usually quoted at. The famous ones are sculpted from photographs of
+ * them (nebula-gas.js); a catalogue cloud borrows one, turned and tinted out of
+ * recognition; and until a picture is there, or for dark clouds, the look is
+ * made out of noise from the type and a few colours.
  */
 
 const HA = [1.0, 0.16, 0.24];
@@ -622,6 +628,32 @@ function embeddedStars(spec) {
   };
 }
 
+/** Pictures a cloud with none of its own can borrow, by what it is. */
+const LENDERS = {
+  emission: ['m17', 'ngc3603', 'ngc604', 'ngc6334', 'ngc6357', 'ic4628', 'ngc7380', 'rcw49', 'ngc2174', 'ic1848', 'm8', 'ngc3372', '30dor', 'ngc7000', 'ic5070', 'ngc2024', 'ic1805'],
+  planetary: ['m57', 'ngc7293', 'm27', 'ngc6543', 'ngc2392', 'ngc3242', 'ngc7009', 'm97', 'ngc3132', 'ic418'],
+  bipolar: ['ngc6302', 'm2-9', 'mz3', 'm76', 'ngc6537'],
+  remnant: ['cas-a', 'kepler', 'sn1006', 'simeis147', 'puppis-a', 'ngc6888'],
+  plerion: ['m1', '3c58'],
+  reflection: ['ngc7023', 'm78', 'ngc1977', 'ic2118'],
+};
+/** A cloud this many pixels across is worth fetching its picture for. */
+const PHOTO_PX = 14;
+
+/** Which picture a nebula is made from and how it is turned, or null for none. */
+export function photoOf(spec) {
+  const own = NEBULA_PHOTOS[spec.key];
+  if (own) return { file: spec.key, ...own, warp: 0, tint: [1, 1, 1], own: true };
+  const kind = spec.look ?? spec.type;
+  const list = LENDERS[kind === 'planetary' && spec.bipolar >= 0.75 ? 'bipolar' : kind];
+  if (!list) return null;
+  const rnd = random(hashKey(`${spec.key}/photo`));
+  const file = list[Math.floor(rnd() * list.length)];
+  if (!NEBULA_PHOTOS[file]) return null;
+  const tint = [0.75 + rnd() * 0.5, 0.75 + rnd() * 0.5, 0.75 + rnd() * 0.5];
+  return { file, ...NEBULA_PHOTOS[file], warp: kind === 'emission' || kind === 'reflection' ? 0.16 : 0.03, tint, own: false };
+}
+
 class Nebula extends Shown {
   constructor(spec, noise, geometry, starMaterial) {
     super(spec);
@@ -677,6 +709,32 @@ class Nebula extends Shown {
       this.stars.frustumCulled = false;
       this.group.add(this.stars);
     }
+    this.mesh = mesh;
+  }
+
+  /** Swaps the noise for the sculpted photograph as soon as that has loaded. */
+  usePhoto() {
+    if (this.asked) return;
+    this.asked = true;
+    const spec = this.spec;
+    const photo = photoOf(spec);
+    if (!photo) return;
+    nebulaPhoto(photo.file, (map) => {
+      if (this.gone) return;
+      const rnd = random(hashKey(spec.key));
+      const north = deepObjectWorld({ ...spec, dec: spec.dec + (spec.dec > 89 ? -0.05 : 0.05) }).sub(this.world);
+      if (spec.dec > 89) north.negate();
+      const frame = photo.own
+        ? skyFrame(this.world, north)
+        : new Matrix3().setFromMatrix4(new Matrix4().makeRotationFromQuaternion(orientation(rnd)));
+      const made = gasMaterial({
+        photo: map, noise: this.noise, mode: photo.mode, turn: photo.turn, frame, tint: photo.tint, warp: photo.warp,
+        seed: new Vector3(rnd() * 8, rnd() * 8, rnd() * 8), sky: SKY,
+      });
+      this.material.dispose();
+      this.material = made;
+      this.mesh.material = made;
+    });
   }
 
   /** The cheap part, done for every nebula every frame. */
@@ -689,6 +747,7 @@ class Nebula extends Shown {
 
   update(cameraLocal, pixelsPerRadian, steps) {
     this.build();
+    if (this.apparent * pixelsPerRadian > PHOTO_PX) this.usePhoto();
     const u = this.material.uniforms;
     // Seen from light-years off, only the bright core of a cloud registers:
     // the faint outskirts that make it a sprawl up close are lost against the
@@ -708,11 +767,16 @@ class Nebula extends Shown {
     // From inside, the whole sky is cloud, and at the brightness it has
     // seen whole from outside it would be a white-out.
     const bright = (0.04 + 0.96 * near * near * (3 - 2 * near)) * (1 - 0.5 * Math.sqrt(this.inside));
-    u.uBright.value = bright * (faint + (1 - faint) * near) * (1 - 0.75 * far);
+    // The great faint shells round us and Orion are there to be seen from
+    // outside; from within they would fog everything else.
+    const fog = faint < 0.3 && this.inside > 0 ? 0.3 : 1;
+    u.uBright.value = fog * bright * (faint + (1 - faint) * near * (1 - Math.sqrt(this.inside))) * (1 - 0.75 * far);
     // A few pixels across, or too faint to show detail, needs nothing like
     // the full march; a dim cloud across half the sky is the costliest thing
     // on screen otherwise.
     u.uSteps.value = this.apparent * pixelsPerRadian < 60 || u.uBright.value < 0.15 ? Math.min(steps, 16) : steps;
+    // Its own detail runs out from about half a radius off.
+    if (u.uClose) u.uClose.value = Math.min(1, Math.max(0, (1.5 - this.distanceKm / this.radiusKm) / 1.2)) * 0.8;
   }
 }
 
@@ -924,12 +988,13 @@ const BEAM_VERTEX = /* glsl */ `
   #include <common>
   #include <logdepthbuf_pars_vertex>
   varying float vAlong;
-  varying float vFacing;
+  varying vec3 vBeamNormal;
+  varying vec3 vBeamFrom;
   void main() {
     vAlong = uv.y;
     vec4 mv = modelViewMatrix * vec4(position, 1.0);
-    vec3 n = normalize(normalMatrix * normal);
-    vFacing = abs(dot(n, normalize(-mv.xyz)));
+    vBeamNormal = normalize(normalMatrix * normal);
+    vBeamFrom = -mv.xyz;
     gl_Position = projectionMatrix * mv;
     #include <logdepthbuf_vertex>
   }
@@ -941,12 +1006,17 @@ const BEAM_FRAGMENT = /* glsl */ `
   uniform vec3 uColour;
   uniform float uIntensity;
   varying float vAlong;
-  varying float vFacing;
+  varying vec3 vBeamNormal;
+  varying vec3 vBeamFrom;
   void main() {
     // Looking through the middle of the cone crosses more of it than grazing
-    // its edge, which is all the volume a surface can fake.
-    float fall = pow(1.0 - vAlong, 2.2);
-    float core = 0.15 + 0.85 * pow(vFacing, 2.5);
+    // its edge, which is all the volume a surface can fake. Nothing at all is
+    // crossed at the very edge, so there the beam has none. Both are held to
+    // their range: smoothing the edge reads just past it, and a power of less
+    // than nothing came out as black specks all down the side.
+    float facing = clamp(abs(dot(normalize(vBeamNormal), normalize(vBeamFrom))), 0.0, 1.0);
+    float fall = pow(clamp(1.0 - vAlong, 0.0, 1.0), 2.2);
+    float core = facing * facing;
     gl_FragColor = vec4(uColour * fall * core * uIntensity, 1.0);
     #include <logdepthbuf_fragment>
   }
@@ -1045,7 +1115,7 @@ export class NeutronStar {
     if (beams) {
       const length = 600;
       const width = length * Math.tan((magnetar ? 6 : 9) * (Math.PI / 180));
-      const geometry = new CylinderGeometry(width, 0.3, length, 40, 1, true);
+      const geometry = new CylinderGeometry(width, 0.3, length, 96, 1, true);
       geometry.translate(0, length / 2, 0);
       this.beamMaterial = additive(BEAM_VERTEX, BEAM_FRAGMENT, {
         uColour: { value: magnetar ? new Vector3(0.75, 0.55, 1.0) : new Vector3(0.55, 0.7, 1.0) },

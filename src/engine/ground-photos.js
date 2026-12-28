@@ -204,6 +204,39 @@ export const GROUND_PHOTO_GLSL = /* glsl */ `
     height = packed.z;
   }
 
+  /** One kind of ground at a point, in metres about it, however it has to be laid there. */
+  void layerAt(int k, vec3 q, vec3 qx, vec3 qy, vec3 facet, bool airless, out vec3 tone, out vec3 slope, out float height) {
+    vec2 s;
+    if (k != 3) {
+      photoAt(k, q.xy, qx.xy, qy.xy, tone, s, height);
+      slope = vec3(s, 0.0);
+      // Dust with no air over it lies in hard light, every grain with its shadow.
+      if (airless && (k == 0 || k == 2)) tone = pow(max(tone, vec3(0.0)), vec3(1.6));
+      // Snow has little light and dark of its own, and is the brightest ground
+      // there is.
+      if (k == 6) tone = pow(max(tone, vec3(0.0)), vec3(2.2)) * 1.35;
+      return;
+    }
+    // Rock faces take theirs from the side, or it would be drawn out in streaks.
+    vec3 facing = pow(abs(uMapBasis * facet), vec3(4.0));
+    vec3 share = facing / (facing.x + facing.y + facing.z);
+    tone = vec3(0.0);
+    slope = vec3(0.0);
+    height = 0.0;
+    for (int axis = 0; axis < 3; axis++) {
+      float part = axis == 0 ? share.x : axis == 1 ? share.y : share.z;
+      if (part < 0.08) continue;
+      vec3 t;
+      float h;
+      photoAt(3, axis == 0 ? q.yz : axis == 1 ? q.xz : q.xy, axis == 0 ? qx.yz : axis == 1 ? qx.xz : qx.xy,
+              axis == 0 ? qy.yz : axis == 1 ? qy.xz : qy.xy, t, s, h);
+      tone += t * part;
+      height += h * part;
+      slope += part * (axis == 0 ? vec3(0.0, s) : axis == 1 ? vec3(s.x, 0.0, s.y) : vec3(s, 0.0));
+    }
+    tone /= dot(vec3(greaterThanEqual(share, vec3(0.08))) * share, vec3(1.0));
+  }
+
   /**
    * Lays the photographs on a lit point: multiplies the albedo and tilts the
    * normal. rel is metres from the camera's anchor, shoreKm the height above
@@ -216,10 +249,13 @@ export const GROUND_PHOTO_GLSL = /* glsl */ `
     vec3 qx = dFdx(q), qy = dFdy(q);
 
     // Two slow wanderings, from the photographs' own heights blurred, that
-    // decide where one kind of ground gives way to another.
-    float patchA = smoothstep(0.36, 0.62, textureLod(uPhotoNormal, vec3(q.xy / 64.0, 1.0), 5.0).z
+    // decide where one kind of ground gives way to another. Frayed by smaller
+    // ones, so a patch breaks up into scattered stones toward its edge.
+    float fray = (textureLod(uPhotoNormal, vec3(q.xy / 16.0 + 0.21, 2.0), 5.0).z - 0.5) * 0.3
+      + (textureLod(uPhotoNormal, vec3(q.yx / 8.0 + 0.63, 1.0), 6.0).z - 0.5) * 0.25;
+    float patchA = smoothstep(0.3, 0.68, fray + textureLod(uPhotoNormal, vec3(q.xy / 64.0, 1.0), 5.0).z
       * 0.5 + 0.5 * textureLod(uPhotoNormal, vec3(q.yx / 256.0, 2.0), 5.0).z);
-    float patchB = smoothstep(0.36, 0.62, textureLod(uPhotoNormal, vec3(q.xy / 128.0 + 0.37, 3.0), 5.0).z);
+    float patchB = smoothstep(0.3, 0.68, textureLod(uPhotoNormal, vec3(q.xy / 128.0 + 0.37, 3.0), 5.0).z - fray);
 
     float top = max(albedo.r, max(albedo.g, albedo.b));
     float least = min(albedo.r, min(albedo.g, albedo.b));
@@ -241,75 +277,49 @@ export const GROUND_PHOTO_GLSL = /* glsl */ `
     w[7] = uGroundKind.w * (0.35 + 1.1 * patchB) * flatness * bare;
 
     int a = 0, b = 1;
-    float wa = -1.0, wb = -1.0;
+    float wa = -1.0, wb = -1.0, wc = -1.0;
     for (int k = 0; k < 8; k++) {
-      if (w[k] > wa) { wb = wa; b = a; wa = w[k]; a = k; }
-      else if (w[k] > wb) { wb = w[k]; b = k; }
+      if (w[k] > wa) { wc = wb; wb = wa; b = a; wa = w[k]; a = k; }
+      else if (w[k] > wb) { wc = wb; wb = w[k]; b = k; }
+      else if (w[k] > wc) wc = w[k];
     }
+    wc = max(wc, 0.0);
     if (wa <= 0.0) return;
 
     // Dust and rubble that no weather has touched and nothing has grown on.
     bool airless = uGroundKind.x > 0.25;
     vec3 tone, slope;
-    vec2 s;
     float height;
-    if (a == 3) {
-      // Rock faces take theirs from the side, or it would be drawn out in streaks.
-      vec3 facing = pow(abs(uMapBasis * facet), vec3(4.0));
-      vec3 share = facing / (facing.x + facing.y + facing.z);
-      tone = vec3(0.0);
-      slope = vec3(0.0);
-      height = 0.0;
-      for (int axis = 0; axis < 3; axis++) {
-        float part = axis == 0 ? share.x : axis == 1 ? share.y : share.z;
-        if (part < 0.08) continue;
-        vec3 t;
-        float h;
-        photoAt(3, axis == 0 ? q.yz : axis == 1 ? q.xz : q.xy, axis == 0 ? qx.yz : axis == 1 ? qx.xz : qx.xy,
-                axis == 0 ? qy.yz : axis == 1 ? qy.xz : qy.xy, t, s, h);
-        tone += t * part;
-        height += h * part;
-        slope += part * (axis == 0 ? vec3(0.0, s) : axis == 1 ? vec3(s.x, 0.0, s.y) : vec3(s, 0.0));
-      }
-      float whole = dot(vec3(greaterThanEqual(share, vec3(0.08))) * share, vec3(1.0));
-      tone /= whole;
-    } else {
-      photoAt(a, q.xy, qx.xy, qy.xy, tone, s, height);
-      slope = vec3(s, 0.0);
-    }
+    layerAt(a, q, qx, qy, facet, airless, tone, slope, height);
 
-    // The runner-up shows through where it stands higher, so stones poke out
-    // of sand and grass gives way in tufts rather than along a soft line.
-    float t = wb / (wa + max(wb, 0.0));
-    if (t > 0.3) {
-      vec3 toneB;
-      vec2 sB;
+    // The runner-up comes in over a wide margin, standing higher here and lower
+    // there, so stones thin out into sand and grass gives way in tufts. Both are
+    // counted from the third in line: a change of runner-up then happens where
+    // it does not show at all, where it used to end in a line on the ground.
+    float t = (wb - wc) / max(wa + wb - 2.0 * wc, 1e-4);
+    float f = 0.0;
+    if (t > 0.08) {
+      vec3 toneB, slopeB;
       float hB;
-      photoAt(b, q.xy, qx.xy, qy.xy, toneB, sB, hB);
-      float f = clamp((t - 0.5) * 5.0 + 0.5 + (hB - height) * (airless && a + b == 2 ? 3.0 : 0.5), 0.0, 1.0);
+      layerAt(b, q, qx, qy, facet, airless, toneB, slopeB, hB);
+      f = clamp(smoothstep(0.08, 0.92, t) + (hB - height) * (airless ? 6.0 : 4.0) * t * (1.0 - t) * smoothstep(0.08, 0.2, t), 0.0, 1.0);
       tone = mix(tone, toneB, f);
-      slope = mix(slope, vec3(sB, 0.0), f);
+      slope = mix(slope, slopeB, f);
     }
+    float turf = a == 5 ? 1.0 - f : b == 5 ? f : 0.0;
 
     // Its light and dark in full and its colour in part: the world has its own.
     float light = dot(tone, vec3(0.3, 0.5, 0.2));
     gFissure = 1.0 - smoothstep(0.3, 0.72, light);
     tone = clamp(mix(vec3(light), tone, airless ? 0.08 : uGroundLife > 0.0 ? 0.55 : 0.25), 0.15, 2.4);
-    // Dust with no air over it lies in hard light, every grain with its shadow.
-    if (airless && a + b == 2) tone = pow(tone, vec3(1.6));
-    if (a == 6) {
-      // Snow has little light and dark of its own, and is the brightest ground
-      // there is.
-      tone = pow(tone, vec3(2.2)) * 1.35;
-    }
     // Leaves underfoot are greener and lighter than the same land from orbit,
     // where the shade between them is averaged in.
     // A meadow is never one green: it dries to straw in patches a stride across
     // and in others the size of a field.
-    if (a == 5) {
+    if (turf > 0.0) {
       float straw = clamp(patchA * 0.55 + patchB * 0.25 + (light - 1.0) * 0.35, 0.0, 0.85);
       vec3 leaves = mix(vec3(0.062, 0.088, 0.034), vec3(0.142, 0.128, 0.066), straw);
-      albedo = mix(albedo, leaves, 0.8 * cover * uGroundLife * step(0.5, uHasColourMap));
+      albedo = mix(albedo, leaves, 0.8 * turf * cover * uGroundLife * step(0.5, uHasColourMap));
     }
     albedo *= mix(vec3(1.0), tone, cover);
     vec3 lean = transpose(uMapBasis) * slope;

@@ -1646,7 +1646,8 @@ uniform float uWaveTime;
       photo = photoCover(footprintM, dry);
       // The shadow walk is stepped too coarsely for hollows a stride across and
       // draws them as ink blots. The photographs have their own shading there.
-      craterShadow *= 1.0 - 0.8 * photo;
+      // What a hill throws from further off falls on the stones all the same.
+      craterShadow = max(craterShadow * (1.0 - 0.8 * photo), gFarShadow * (1.0 - wet));
       if (photo < 0.99) {
         detailShade = groundDetail(dir, (uCameraRel + vRel) * 1000.0, vHeight * 1000.0, footprintM, dry * (1.0 - photo), view, normal);
       }
@@ -1784,7 +1785,9 @@ uniform float uWaveTime;
       // Only a cliff: on gentler ground the mesh's own triangles would show.
       vec3 facet = normalize(cross(dFdx(vRel), dFdy(vRel)));
       facet *= sign(dot(facet, dir));
-      float cliffy = smoothstep(0.3, 0.5, 1.0 - dot(facet, dir));
+      // Where the relief is cached its slope is known to the pixel, and going by
+      // the triangles there laid rock and sand down in blocks.
+      float cliffy = smoothstep(0.3, 0.5, 1.0 - dot(facet, dir)) * (1.0 - uCacheOn);
       float lie = max(terrainSteep, cliffy);
       facet = normalize(mix(normal, facet, cliffy));
       groundPhotos(dir, (uCameraRel + vRel) * 1000.0, vHeight * 1000.0, lie, -depthKm, facet, photo, albedo, normal);
@@ -1846,6 +1849,10 @@ uniform float uWaveTime;
     float sunVis = horizon * eclipse;
 
     float NdotL = max(mu0, 0.0);
+    // Light skimming a slope catches only the tops of its stones, which stand
+    // in one another's way: the ground dims into its shaded side as a whole
+    // rather than in a glitter of single stones.
+    NdotL *= mix(1.0, smoothstep(-0.03, 0.22, dot(terrainNormal, uSunDir)), photo);
     float lit = NdotL * sunVis;
 
     float lambert = lit;
@@ -1856,7 +1863,7 @@ uniform float uWaveTime;
     float shade = mix(lambert, lommel, uPhotometry);
     // Without air nothing scatters light into a shadow, so on an airless world
     // it is black but for what the sky fill and planetshine add back.
-    shade *= 1.0 - craterShadow * (uAtmosphereDensity > 0.0 ? 0.88 : 0.97) * sunVis;
+    shade *= 1.0 - craterShadow * 0.97 * sunVis;
 
     // Ring shadow. Sunlight reaching this point has crossed the ring plane, so
     // what survives is Beer-Lambert transmission through the rings' optical depth
@@ -1883,7 +1890,8 @@ uniform float uWaveTime;
 
     // What the open sky and the sun can reach, from how sunken the point is.
     float open = clamp(1.0 + min(gStanding, 0.0) * 3.2, 0.25, 1.0);
-    shade *= mix(1.0, open, 0.35);
+    // Sunlight goes straight into a hollow; it is the sky's that is cut off.
+    shade *= mix(1.0, open, 0.08);
     vec3 sunlight = uSunColour;
     if (uNaturalSurface > 0.5 && uAtmosphereDensity > 0.0) {
       // A low sun shines through far more air, which takes out the colour the
@@ -1903,8 +1911,18 @@ uniform float uWaveTime;
     // atmosphere, and on an airless world the much fainter light thrown back
     // off the sunlit ground around. Without it every shadow is a hole.
     float dayside = smoothstep(-0.08, 0.15, dot(dir, uSunDir)) * eclipse;
-    colour += albedo * uSunColour * uSunIntensity * uSkyFill * dayside
-      * (0.55 + 0.45 * dot(normal, dir)) * open;
+    // Shade is lit from above by the sky, in the sky's colour, and from below
+    // by the sunlit ground in front of it, in the ground's.
+    float facesUp = 0.5 + 0.5 * dot(normal, dir);
+    vec3 skylight = vec3(1.0);
+    if (uAtmosphereDensity > 0.0) {
+      float bluest = max(max(uAtmosphereTint.r, uAtmosphereTint.g), max(uAtmosphereTint.b, 0.01));
+      skylight = mix(skylight, uAtmosphereTint / bluest, 0.4 * min(uAtmosphereDensity, 1.0));
+    }
+    float sunUp = max(dot(dir, uSunDir), 0.0);
+    vec3 around = uSkyFill * facesUp * open * skylight
+      + min(albedo, vec3(0.6)) * (1.0 - facesUp) * sunUp * step(0.0001, uSkyFill);
+    colour += albedo * uSunColour * uSunIntensity * dayside * around;
 
     // Reflected light from the host planet — earthshine, and its equivalent on
     // the moons of the giants. Scaled by the same exposure as direct sunlight, so
@@ -3751,7 +3769,7 @@ export class Planet {
     // terminator, which is the one place relief shows from up there.
     // Sunlit rock all round throws several hundredths of its light back into a
     // shadow even without air.
-    const fill = spec.skyFill ?? (spec.banding ? 0 : spec.atmosphere ? 0.12 : 0.07);
+    const fill = spec.skyFill ?? (spec.banding ? 0 : spec.atmosphere ? 0.17 : 0.07);
     u.uSkyFill.value = fill * clamp(1 - distance / 160, 0, 1);
     const quad = (this.spec.pixelsPerQuad ?? 10) / Math.max(patchScale, 0.05);
     // Shading takes its relief per pixel, so the mesh only carries silhouettes.

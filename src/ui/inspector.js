@@ -15,6 +15,7 @@
  */
 
 import { describeSun } from '../engine/compact.js';
+import { photoOf } from '../engine/deep-objects.js';
 import { el, text, reconcile, css } from './dom.js';
 import { AU_KM, LY_KM, MPC_KM, PC_KM, formatDistance } from '../engine/units.js';
 import { BODY_BY_KEY } from '../engine/bodies-data.js';
@@ -345,7 +346,11 @@ export function describe(resolved, context = {}) {
       if (s.periodS < 0.7) add('Shown spinning', 'Slowed to 0.7 s per turn so the beams can be followed', true);
     }
     const source = !s.curated && CATALOGUE_OF[s.key?.split('-')[0]];
-    add('Data', `${source || 'Position, distance and size catalogued'}; appearance procedural`, true);
+    const photo = resolved.kind === 'nebula' ? photoOf(s) : null;
+    const looks = photo?.own ? 'its look is from a photograph, its depth is modeled'
+      : photo ? 'its look is borrowed from a photograph of one like it' : 'appearance procedural';
+    add('Data', `${source || 'Position, distance and size catalogued'}; ${looks}`, true);
+    if (photo) add('Photograph', `${photo.by} (${photo.licence}, adapted)`, true);
     return { title: resolved.name, className, kind: resolved.kind, rows };
   }
 
@@ -386,7 +391,9 @@ export function describe(resolved, context = {}) {
       if (both) add('Circling more than one star', `${both} of ${system.planets.length} planets`);
       add('Binary period', c.periodDays < 700 ? `${num(c.periodDays, 1)} d` : `${num(c.periodDays / 365.25, 0)} yr`);
     }
-    add(system?.generated ? 'Planets' : 'Known planets', system?.planets?.length ? String(system.planets.length) : null);
+    const guessed = system?.planets?.filter((p) => p.modeled).length ?? 0;
+    add(system?.generated ? 'Planets' : 'Known planets', system?.planets?.length ? String(system.planets.length - guessed) : null);
+    if (guessed) add('Modeled planets', `${guessed} more that are likely there but not found yet`, true);
     if (system?.planets?.length) {
       add('System', system.planets.map((p) => p.name).join(', '), true);
     }

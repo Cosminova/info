@@ -1,20 +1,6 @@
 import { hashName } from './classify.js';
-
-/**
- * Mulberry32: the generator the cosmos cells use too. A star's colour is drawn
- * when its cell is filled and drawn again when its system is built, and the two
- * only agree if they come out of the same generator from the same seed.
- */
-export function seededRandom(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
+import { inventMoons, outerPlanets, skipMoonDraws } from './fuller-systems.js';
+import { seededRandom } from './random.js';
 
 /**
  * The physics of invented stars and their planets.
@@ -194,33 +180,6 @@ export function starFromMagnitude(random, absMag) {
 
 const LETTERS = 'bcdefghijk';
 
-/**
- * Moons, by the same two processes the invented galaxy systems use: a few
- * regular moons from the circumplanetary disc and a tail of captured ones,
- * with giants getting both and small rocky worlds usually neither.
- */
-function inventMoons(random, name, radiusEarth) {
-  const giant = radiusEarth > 3;
-  const regular = giant
-    ? 1 + Math.floor(random() * 5)
-    : radiusEarth > 1.2
-      ? (random() > 0.5 ? 1 + Math.floor(random() * 2) : 0)
-      : random() > 0.86 ? 1 : 0;
-  const moonlets = giant ? Math.floor(random() ** 2 * 18) : Math.floor(random() ** 3 * 4);
-  const moons = [];
-  for (let m = 0; m < regular + moonlets; m++) {
-    const isRegular = m < regular;
-    moons.push({
-      name: `${name}${m + 1}`,
-      radiusEarth: isRegular ? 0.02 + 0.4 * random() ** 3 : 0.0004 + 0.02 * random() ** 3,
-      aAu: (0.0008 + random() * (isRegular ? 0.004 : 0.02)) * (m + 1),
-      periodDays: 1.2 + random() * (isRegular ? 18 : 300),
-      inclinationDeg: isRegular ? random() * 2 : random() * 180,
-    });
-  }
-  return moons;
-}
-
 /** Mass from radius, along the observed mass-radius relation. */
 function massFromRadius(random, r) {
   if (r < 1.5) return r ** 3.6 * (0.8 + random() * 0.4);
@@ -307,8 +266,9 @@ export function inventPlanetsFor(random, host, star) {
       equilibriumK: star.teff * Math.sqrt(starRadiusAu / (2 * aAu)) * 0.88,
       eccentricity: random() ** 3 * 0.3,
       habitable: aAu > 0.95 * sqrtL && aAu < 1.67 * sqrtL && radiusEarth < 1.7,
-      moons: inventMoons(random, name, radiusEarth),
+      moons: inventMoons(name, { radiusEarth, massEarth, aAu }, star.massSol),
     });
+    skipMoonDraws(random, radiusEarth, [18, 4]);
   }
   return planets;
 }
@@ -395,8 +355,7 @@ function multiplicity(seed, host, star, planets) {
     lumSol: stars.reduce((t, s) => t + s.lumSol, 0),
   });
   const own = (name, centre, sunlike, count) => inventPlanetsFor(random, name, { ...sunlike, ...centre })
-    .slice(0, count)
-    .map((p) => ({ ...p, moons: p.moons.slice(0, 5) }));
+    .slice(0, count);
 
   const B = collapsed(seed, 'B', partnerOf(random, star.massSol));
   const wideAu = Math.max(10 ** (1.05 + random() * 1.35), star.radiusSol * 0.00465047 * 25);
@@ -445,14 +404,16 @@ function multiplicity(seed, host, star, planets) {
     for (let k = 0; k < count; k++) {
       const radiusEarth = random() < 0.45 ? 0.5 + random() * 1.1 : 3 + random() * 8;
       const name = `${host} ${tag} ${LETTERS[k]}`;
+      const massEarth = massFromRadius(random, radiusEarth);
       const planet = {
         name,
         radiusEarth,
-        massEarth: massFromRadius(random, radiusEarth),
+        massEarth,
         eccentricity: random() * 0.08,
         habitable: false,
-        moons: inventMoons(random, name, radiusEarth).slice(0, 6),
+        moons: inventMoons(name, { radiusEarth, massEarth, aAu }, centre.massSol),
       };
+      skipMoonDraws(random, radiusEarth, [18, 4]);
       out.planets.push({ ...orbitsAt(planet, aAu, centre), orbits: 'all' });
       aAu *= 1.5 + random() * 0.6;
     }
@@ -533,7 +494,9 @@ export function inventStarSystem(seed, { absMag, name, world, region, bv, suffix
     generated: true,
     region,
     multiple,
-    planets: multiple ? multiple.planets : alone,
+    planets: multiple ? multiple.planets : star.cls !== 'dwarf' ? alone : outerPlanets(alone, {
+      host, massSol: Math.max(star.massSol, 0.08), lumSol: Math.max(star.lumSol, 1e-5), most: LETTERS.length, nameOf: (k) => `${host} ${LETTERS[k]}`,
+    }),
   };
 }
 

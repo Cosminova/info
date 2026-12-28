@@ -579,7 +579,7 @@ export class Cosmos {
       const w = new Vector3().crossVectors(n, u).normalize();
       const seed = hashCell(0x6a1a, q, i, j, k);
       const designation = `CGX ${String(Math.abs(i) % 1000).padStart(3, '0')}${i < 0 ? 'w' : 'e'}-${String(Math.abs(j * 31 + k) % 10000).padStart(4, '0')}${String.fromCharCode(97 + (q % 26))}`;
-      const named = lum > 0.35 ? `${properName(mulberry(seed))} Galaxy` : designation;
+      const named = `${properName(mulberry(seed))} ${lum > 0.08 ? '' : 'Dwarf '}Galaxy`;
       const code = morphCode(morph);
       galaxies.push({
         id: `cgx:${i}:${j}:${k}:${q}`,
@@ -603,6 +603,19 @@ export class Cosmos {
     return { key, galaxies };
   }
 
+  /** What a point of the far field is called and what kind of galaxy it is. */
+  fieldGalaxy(id, level, record) {
+    const seed = hashName(`fgx:${id}`);
+    const random = mulberry(seed);
+    const [r, , b] = record.colour;
+    const roll = random();
+    let morph;
+    if (level > 0 || r - b > 0.3) morph = roll < 0.75 ? 'E' : 'S0';
+    else if (r - b > 0.05) morph = roll < 0.55 ? 'Sb' : 'SBb';
+    else morph = roll < 0.45 ? 'Sc' : roll < 0.85 ? 'SBc' : 'Irr';
+    return { seed, random, morph, name: `${properName(mulberry(seed ^ 0x3c1))} Galaxy` };
+  }
+
   /**
    * Makes a galaxy out of a point of the far field, so it can be visited.
    *
@@ -621,17 +634,10 @@ export class Cosmos {
     const key = `fgx:${id}`;
     const existing = this.pinned.get(key);
     if (existing) return existing;
-    const seed = hashName(key);
-    const random = mulberry(seed);
+    const { seed, random, name, morph } = this.fieldGalaxy(id, level, record);
     // A point of the cluster levels is the light of a whole group; what you
     // arrive at is the giant elliptical at its heart.
     const lum = Math.min(10 ** ((-20.6 - record.absMag) / 2.5), 12);
-    const [r, , b] = record.colour;
-    const roll = random();
-    let morph;
-    if (level > 0 || r - b > 0.3) morph = roll < 0.75 ? 'E' : 'S0';
-    else if (r - b > 0.05) morph = roll < 0.55 ? 'Sb' : 'SBb';
-    else morph = roll < 0.45 ? 'Sc' : roll < 0.85 ? 'SBc' : 'Irr';
     const radiusPc = 15000 * lum ** 0.42 * (0.85 + random() * 0.3);
     const n = new Vector3(gaussian(random), gaussian(random), gaussian(random)).normalize();
     const u = new Vector3(gaussian(random), gaussian(random), gaussian(random));
@@ -641,7 +647,7 @@ export class Cosmos {
     const frame = {
       id: key,
       key,
-      name: `${properName(mulberry(seed ^ 0x3c1))} Galaxy`,
+      name,
       kind: 'generated',
       pinned: true,
       morphLabel: morph,
