@@ -413,6 +413,15 @@ cleared afterwards, so they stay behind objects billions of kilometres away
 without having to sit inside the depth range. Output is ACES tone mapped with a
 bloom pass.
 
+## Exploring
+
+`T` scans the world you are orbiting and marks what is on it; picking a mark lands beside it. On foot, `T` scans whatever is in the middle of the view. `I` opens the log of everywhere you have been, and `U` takes you somewhere new.
+
+- **`src/engine/finds.js`** decides what is on a world, from its own seed: living things where there is life, landmarks that suit its ground, and real places on the Sun's planets and moons. The same world always has the same finds.
+- **`src/engine/creatures.js`**, **`creature-kinds.js`**, **`find-shapes.js`** and **`find-formations.js`** build the models: 20 kinds of animal and 29 kinds of landmark, each varying with its seed. They are carved out of a distance field on a worker (`find-worker.js`).
+- **`src/engine/find-field.js`** stands them on the ground near a walker, moves the herds, and keeps their feet at the height the terrain is drawn at.
+- **`src/explore.js`** is the scan, the landings and Surprise me; **`src/discoveries.js`** keeps the log in IndexedDB; **`src/ui/discovery-ui.js`** draws it all.
+
 ## Spacecraft
 
 A hundred and nineteen spacecraft, landers, rovers and landing sites are in the

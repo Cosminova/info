@@ -101,6 +101,9 @@ import { GaiaField, loadGaiaCatalog } from './engine/gaia-field.js';
 import { Ship } from './engine/ship.js';
 import { inventForCatalogStar, inventStarSystem } from './engine/procgen.js';
 import { createExplorerUI } from './ui/explorer-ui.js';
+import { createExplore } from './explore.js';
+import { givenNames } from './discoveries.js';
+import { createDiscoveryUI } from './ui/discovery-ui.js';
 import { createHome } from './ui/home.js';
 import { count } from './counter.js';
 import { basePixelRatio, capTextureWidth, platform } from './engine/platform.js';
@@ -640,6 +643,7 @@ function addDestination(entry) {
   // under its common name — say so explicitly rather than pushing again.
   const existing = destByKey.get(entry.key);
   if (existing) return existing;
+  if (givenNames.has(entry.key)) entry.name = givenNames.get(entry.key);
   destinations.push(entry);
   destByKey.set(entry.key, entry);
   return entry;
@@ -1107,6 +1111,13 @@ function starProfile(dest) {
 }
 
 function resolveWorld(key) {
+  const resolved = resolveAsBuilt(key);
+  if (resolved && givenNames.size && givenNames.has(key)) resolved.name = givenNames.get(key);
+  return resolved;
+}
+
+/** The same, under the name it was made with rather than the one the player gave it. */
+function resolveAsBuilt(key) {
   const craftKey = craftKeyOf(key);
   if (craftKey) {
     const state = craftField.get(craftKey);
@@ -1888,7 +1899,8 @@ function satellitesOf(key) {
   if (carried.length || moons.length) {
     return [...carried, ...moons].sort((a, b) => b.radiusKm - a.radiusKm);
   }
-  return membersOf(key);
+  const members = membersOf(key);
+  return givenNames.size ? members?.map((m) => (givenNames.has(m.key) ? { ...m, name: givenNames.get(m.key) } : m)) : members;
 }
 
 /**
@@ -2056,9 +2068,10 @@ controls.onWalk = () => {
 /**
  * Stand on a world: the one asked for, or whatever is under the crosshair, or
  * failing that the nearest. Lands where the crosshair points when it is close
- * enough to aim at, and flies there first when it is not.
+ * enough to aim at, and flies there first when it is not. `spot` is where to
+ * stand instead, as a direction and a heading in the world's own frame.
  */
-function beginWalk(wanted = null) {
+function beginWalk(wanted = null, spot = null) {
   if (state.viewFromEarth) setViewFromEarth(false);
   if (state.riding) setRiding(null);
   if (ship.active) setShip(false);
@@ -2075,7 +2088,7 @@ function beginWalk(wanted = null) {
   if (BODY_BY_KEY.has(key) || minor.has(key)) ensurePlanet(key);
   const offset = cameraLocalIn(resolved.position, key, new Vector3());
   if (!surfaceOf(key) || offset.length() > resolved.radius * 40) {
-    selectTarget(key, { fly: true, mode: 'orbit', onArrive: () => { beginWalk(key); ui?.syncCamera?.(); } });
+    selectTarget(key, { fly: true, mode: 'orbit', onArrive: () => { beginWalk(key, spot); ui?.syncCamera?.(); } });
     return true;
   }
   controls.stopFlight();
@@ -2085,7 +2098,8 @@ function beginWalk(wanted = null) {
     controls.setTarget(key, resolved.position, resolved.radius, { keepCamera: true });
   }
   useWalkFrame(surfaceOf(key));
-  controls.startWalk({ descend: true, offset });
+  controls.startWalk({ descend: true, offset, spot });
+  ui?.syncCamera?.();
   return true;
 }
 
@@ -2246,7 +2260,8 @@ ui = createExplorerUI({
   hooks: {
     selectTarget: (key, options) => selectTarget(key, options),
     orbitNearest,
-    beginWalk,
+    beginWalk: (key) => beginWalk(key),
+    explore: (what) => explore[what](),
     walkable,
     pickAt,
     keyOfPick,
@@ -3164,6 +3179,7 @@ function walkOnGround(surface, key, now) {
     walkSupport = new WalkSupport(surface.planet, renderer);
     walkSupport.epoch = controls.walkGroundEpoch;
   }
+  if (!controls._descent) explore.field.keepOut(controls.walkLocal);
   controls.walkGroundAt = (dir) => walkSupport.footing(dir);
   controls.walkGroundAround = (dir) => walkSupport.highestAround(dir);
   controls.walkLandAt = (dir) => walkSupport.nearFloor(dir);
@@ -4218,10 +4234,14 @@ function pickDot(clientX, clientY) {
 }
 
 /** Makes a picked point of light a destination, and returns its key. */
+/** How each far galaxy visited was picked out, to be able to pick it out again. */
+const fieldPoints = new Map();
+
 function destinationForDot(dot) {
   if (dot.kind === 'galaxy' || dot.kind === 'field') {
     const g = dot.kind === 'field' ? cosmos.pinFieldGalaxy(dot.id, dot.level, dot.world, dot.record) : dot.frame;
     addLive({ key: g.key, name: g.name, kind: 'galaxy', group: 'Distant galaxies', cosmic: g });
+    if (dot.kind === 'field') fieldPoints.set(g.key, { kind: 'field', id: dot.id, level: dot.level, world: { ...dot.world }, record: { ...dot.record } });
     return g.key;
   }
   // A survey star that is a known planetary system is that system.
@@ -4268,6 +4288,7 @@ const labelKeys = new Set();
 function pushLabel(item) {
   if (labelKeys.has(item.key)) return;
   labelKeys.add(item.key);
+  if (givenNames.size && givenNames.has(item.key)) item.name = givenNames.get(item.key);
   labelItems.push(item);
 }
 
@@ -5150,7 +5171,9 @@ function frame(now) {
       else if (item.planet.surfaceScatter) item.planet.surfaceScatter.group.visible=false;
     }
   }
+  explore.frame(dt, now, resolved);
   renderFrame();
+  explore.drawn();
   studio.tick(now);
   renderedFrames++;
   const frameGL = renderer.getContext();
@@ -5173,8 +5196,90 @@ function frame(now) {
   if (window.cosminova) window.cosminova.ready = true;
 }
 
+/** A star as it was found, in a form that can be written down, and back again. */
+function writePoint(c) {
+  if (!c) return null;
+  return { kind: c.kind, seed: c.seed, absMag: c.absMag, bv: c.bv, index: c.index, id: c.id, name: c.name, world: c.world.toArray(), galaxy: c.galaxy?.name, cluster: c.cluster?.spec.name };
+}
+const readPoint = (p) => ({ ...p, world: new Vector3().fromArray(p.world), galaxy: p.galaxy && { name: p.galaxy }, cluster: p.cluster && { spec: { name: p.cluster } } });
+
+const explore = createExplore({
+  state, controls, camera, renderer, destinations, destByKey, surfaceOf, resolveWorld, walkable, selectTarget, beginWalk, registerStar,
+  notice: (message) => ui.notice(message),
+  isReal: (key) => BODY_BY_KEY.has(key) || minor.has(key),
+  isInvented: (key) => {
+    const dest = destByKey.get(key), system = dest?.system ?? (exoSystem?.get(key) ? exoSystem.system : null);
+    const item = exoSystem?.planets.find((p) => p.spec.key === key);
+    return Boolean(invented(system) || item?.modeled || exoSystem?.moons.some((m) => m.spec.key === key) || dest?.cosmic?.kind === 'generated' || (dest?.kind === 'black-hole' && liveHoles.has(key)));
+  },
+  nearKey: () => cameraFrame.key,
+  heightOver: (key, eye, radius) => (cameraGround.key === key && Number.isFinite(cameraGround.altitudeKm) ? cameraGround.altitudeKm : eye.length() - radius),
+  loggable: (resolved) => Boolean(resolved && resolved.kind !== 'barycenter'),
+  kindOf: (key, resolved) => ui.kindOf(key, resolved),
+  homeOf(key) {
+    if (fieldPoints.has(key)) return { point: fieldPoints.get(key) };
+    const home = exoSystem && (key === exoSystem.key || exoSystem.get(key)) ? exoSystem.key : destByKey.get(key)?.system ? `star:${destByKey.get(key).system.host}` : null;
+    if (home) return { key: home, name: destByKey.get(home)?.name ?? exoSystem?.system.host, point: writePoint(starPoints.get(home)) };
+    const parent = resolveWorld(key)?.spec?.parent;
+    return parent && parent !== 'sun' ? { key: null, name: bodyName(parent) } : null;
+  },
+  /** Makes sure a place in the log can be flown to, which after a reload it may not be yet. */
+  reach({ key, host, point }) {
+    if (!resolveWorld(key)) {
+      if (point?.kind === 'field') destinationForDot(point);
+      else if (point) registerStar(readPoint(point));
+      if (host && !resolveWorld(key)) maybeLoadExo(host);
+    }
+    return Boolean(resolveWorld(key));
+  },
+  nameChanged(key, name) {
+    const dest = destByKey.get(key);
+    if (dest) dest.name = name;
+  },
+  /** Moves the worlds, and not yet the clock, to where they are at a time. */
+  placeAt(ms) {
+    const at = new Date(ms);
+    universe.update(at);
+    exoSystem?.place(at, controls.worldPosition);
+  },
+  setDate(ms) {
+    setSimulationDate(ms);
+    exoSystem?.place(state.date, controls.worldPosition);
+  },
+  sunDirection(out, key) {
+    const local = exoSystem?.localOf(key);
+    return local ? exoSunDirection(out, local) : out.copy(universe.get('sun').position).sub(resolveWorld(key).position).normalize();
+  },
+  dayMs: (key, spec) => (exoSystem?.localOf(key) || !spec.rotationHours ? (spec.orbitDays ?? 1) * 86400000 : Math.abs(spec.rotationHours) * 3600000),
+  /** A star of the charts picked blindly, with the system it would have. */
+  sampleStar() {
+    const index = Math.floor(Math.random() * deepField.count);
+    if (catalogDests.has(index)) return null;
+    const world = new Vector3().fromArray(deepField.world, index * 3);
+    if (world.length() > 2500 * PC_KM) return null;
+    const point = { kind: 'hyg', index, absMag: deepField.absMag[index], bv: data.catalog.colorIndex[index], world };
+    if (liveStarKeys.has(starIdentity(point)) || (nearestRealSystem(world)?.distanceKm ?? Infinity) < 0.05 * PC_KM) return null;
+    return { point, system: inventForCatalogStar(starIdentity(point), { name: designation('HYG', world), absMag: point.absMag, world, bv: point.bv }) };
+  },
+});
+explore.view = createDiscoveryUI({
+  ui,
+  explore,
+  app: {
+    camera,
+    touch: platform.touch,
+    cameraTurn: () => tmpCameraTurn.copy(camera.quaternion).invert(),
+    placeOf: (key) => placeOfPick({ key }, renderer.domElement.clientWidth, renderer.domElement.clientHeight),
+    isHere: (key) => state.target === key && !controls.flying,
+  },
+});
+explore.log.ready.then(() => {
+  for (const [key, name] of givenNames) if (destByKey.has(key)) destByKey.get(key).name = name;
+});
+
 const shipLightColour = new Color();
 const tmpShipLight = new Vector3();
+const tmpCameraTurn = new Quaternion();
 
 const _inverse = { x: 0, y: 0, z: 0, w: 1 };
 function tmpQuaternionInverse(q) {
@@ -5243,6 +5348,7 @@ const testWorldGuide = createTestWorldGuide(visitTestBiome, setTestLighting);
 
 window.cosminova = {
   studio,
+  explore,
   ready: false,
   testSites: TEST_SITES,
   visitTestBiome,
@@ -5840,7 +5946,7 @@ setTimeout(() => {
    * already open over the view they had just asked to see. Without a start
    * screen this resolves immediately and the timing is what it always was.
    */
-  home.whenStarted.then(() => ui.showIntroIfNew?.());
+  home.whenStarted.then(() => { ui.showIntroIfNew?.(); explore.start(); });
 }, 400);
 requestAnimationFrame(frame);
 

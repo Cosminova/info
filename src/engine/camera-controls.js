@@ -621,9 +621,10 @@ export class OrbitApproachControls {
 
   /**
    * Stand on the target where the camera is now and walk from there, facing
-   * the way the camera was facing.
+   * the way the camera was facing. A `spot` says where instead: a direction
+   * and a heading in the frame the terrain is built in.
    */
-  startWalk({ descend = false, offset = null } = {}) {
+  startWalk({ descend = false, offset = null, spot = null } = {}) {
     if (this.mode === 'roam') this.stopRoam();
     this._flight = null;
     this._descent = null;
@@ -678,6 +679,11 @@ export class OrbitApproachControls {
     // Back onto the round sphere the terrain is built on, from the squashed
     // figure it is drawn as.
     up.divide(this.walkAxisScale).normalize();
+    if (spot) {
+      up.copy(spot.dir);
+      heading.copy(spot.heading);
+      this.walkPitch = 0.02;
+    }
     heading.addScaledVector(up, -heading.dot(up)).normalize();
     // The ground here has not been measured for walking yet, and until it is the
     // last height, from wherever that was, would put the first steps under it.

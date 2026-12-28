@@ -2817,7 +2817,8 @@ export class Planet {
     this.group.add(this.spin);
     // A stencil value of its own, so a sky only treats its own planet's ground
     // as ground and still hazes a moon or a neighbour seen through it.
-    this.stencilRef = (nextStencilRef++ % 255) + 1;
+    // Seven bits: the eighth marks what stands on the ground. See find-material.js.
+    this.stencilRef = (nextStencilRef++ % 127) + 1;
 
     this.sphere = new CubeSphere({
       resolution: spec.patchResolution ?? 24,
@@ -3325,6 +3326,7 @@ export class Planet {
     for (const material of this.skyMaterials) {
       material.stencilWrite = true;
       material.stencilRef = this.stencilRef;
+      material.stencilFuncMask = 0x7f;
       material.stencilZPass = KeepStencilOp;
     }
 
@@ -3476,6 +3478,16 @@ export class Planet {
     const height = this.groundHeightsKm(renderer, [dir])[0];
     angle.value = before;
     return height;
+  }
+
+  /** standingHeightKm for many spots at once. */
+  standingHeightsKm(renderer, dirs) {
+    const angle = this._ensureProbeMaterial().uniforms.uProbePixelAngle;
+    const before = angle.value;
+    angle.value = STANDING_PIXEL_ANGLE;
+    const heights = this.groundHeightsKm(renderer, dirs);
+    angle.value = before;
+    return heights;
   }
 
   _ensureProbeMaterial() {

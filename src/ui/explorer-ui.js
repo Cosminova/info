@@ -592,6 +592,10 @@ export function createExplorerUI(config) {
   // --------------------------------------------------------------------- rail
 
   const RAIL = [
+    { id: 'surprise', label: 'Surprise me', icon: 'dice', action: 'explore' },
+    { id: 'scan', label: 'Scan', icon: 'scan', action: 'explore' },
+    { id: 'log', label: 'Discoveries', icon: 'log', action: 'dialog' },
+    'sep',
     { id: 'search', label: 'Search', icon: 'search', action: 'search' },
     { id: 'navigation', label: 'Navigation', icon: 'compass', action: 'panel' },
     { id: 'camera', label: 'Camera', icon: 'camera', action: 'panel' },
@@ -620,6 +624,7 @@ export function createExplorerUI(config) {
       onClick: () => {
         if (entry.action === 'search') search.focus();
         else if (entry.action === 'panel') togglePanel(entry.id);
+        else if (entry.action === 'explore') explore(entry.id);
         else toggleDialog(entry.id);
       },
     }, [icon(entry.icon), el('span', { class: 'rail-label', text: entry.short ?? entry.label })]);
@@ -629,6 +634,12 @@ export function createExplorerUI(config) {
     return button;
   }));
   regionLeft.append(rail, dockLeft);
+
+  /** Scan and Surprise me, from the rail or the keyboard. */
+  function explore(id) {
+    document.activeElement?.blur?.();
+    hooks.explore(id);
+  }
 
   function syncRail() {
     css(rail, 'is-open', prefs.get('rail') === 'labels');
@@ -646,6 +657,8 @@ export function createExplorerUI(config) {
   // ------------------------------------------------------------------ dialogs
 
   const dialogs = new Map();
+  /** What to do as a dialog opens, for the ones filled afresh each time. */
+  const onOpen = new Map();
 
   function registerDialog(id, made) {
     dialogs.set(id, made);
@@ -665,6 +678,7 @@ export function createExplorerUI(config) {
     show(made.root, next);
     if (next) preview?.close();
     if (id === 'catalog' && next) buildCatalog();
+    if (next) onOpen.get(id)?.();
     syncRail();
   }
 
@@ -1398,6 +1412,9 @@ export function createExplorerUI(config) {
   shortcuts.register({ id: 'ship.brake', key: 'X', label: 'Full stop', group: 'Ship', when: () => hooks.shipActive?.(), run: () => hooks.shipBrake?.() });
   shortcuts.register({ id: 'ship.warp', key: 'J', label: 'Engage or drop warp', group: 'Ship', when: () => hooks.shipActive?.(), run: () => hooks.toggleWarp?.() });
   shortcuts.register({ id: 'nav.land', key: 'L', label: 'Walk where the crosshair points', group: 'Navigation', run: () => setCameraMode('walk') });
+  shortcuts.register({ id: 'open.scan', key: 'T', label: 'Scan a world, or what you are looking at on foot', group: 'Exploring', run: () => explore('scan') });
+  shortcuts.register({ id: 'open.log', key: 'I', label: 'Discoveries', group: 'Exploring', run: () => toggleDialog('log') });
+  shortcuts.register({ id: 'open.surprise', key: 'U', label: 'Surprise me: go somewhere new', group: 'Exploring', run: () => explore('surprise') });
   shortcuts.register({ id: 'nav.bookmark', key: 'B', label: 'Bookmark the selection', group: 'Navigation', run: () => runAction('bookmark') });
 
   // Esc unwinds one layer at a time, topmost first, so it is always the way back
@@ -1744,6 +1761,15 @@ export function createExplorerUI(config) {
     setImmersive,
     togglePanel,
     toggleDialog,
+    addPanel(id, made) { registerPanel(id, made, regionRight); show(made.root, false); },
+    addDialog(id, made, opened) { registerDialog(id, made); onOpen.set(id, opened); },
+    pulseRail(id) {
+      const button = railItems.get(id);
+      button?.classList.remove('is-pulse');
+      void button?.offsetWidth;
+      button?.classList.add('is-pulse');
+    },
+    kindOf(key, resolved) { return describeFor(key, resolved)?.className ?? 'Object'; },
     focusSearch: () => search.focus(),
     // Called once the loading screen is out of the way, so the card is not
     // competing with a progress bar for the same middle of the screen.
