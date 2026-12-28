@@ -196,6 +196,7 @@ export const GALAXY_FRAGMENT = /* glsl */ `
   #include <common>
   #include <logdepthbuf_pars_fragment>
   uniform float uNearGain;
+  uniform float uSmudge;     // 1 to the eye from home, which finds no shape in any of them
   varying vec2 vUv;
   varying vec3 vColor;
   varying float vSpread;    // disc scale, or an elliptical's, over the radius
@@ -321,6 +322,7 @@ export const GALAXY_FRAGMENT = /* glsl */ `
         colour += hii * plume * n * 0.07 * featureSize;
       }
     }
+    colour = mix(colour, vec3(0.9, 0.88, 0.86) * (exp(-r * 5.0) * 0.2 + exp(-r * r * 60.0) * 0.16), uSmudge);
     // Wide enough to show its shape, it is about to be handed over to its cloud
     // of light, and is brought up to match; as a smudge on the sky it stays faint.
     colour *= vColor * vLum * mix(1.0, uNearGain, smoothstep(12.0, 90.0, vPx));
@@ -424,6 +426,7 @@ export const MAGELLANIC = 5.65;
 
 export function morphColour(morph = '') {
   const m = morph.toUpperCase();
+  if (isSpheroidal(m)) return [0.98, 0.86, 0.7];
   if (m.startsWith('E') || m.startsWith('S0')) return [1.0, 0.82, 0.58];
   if (isMagellanic(morph)) return [0.74, 0.8, 0.94];
   if (m.includes('IRR') || m.startsWith('IB') || m.startsWith('I')) return [0.7, 0.78, 0.92];
@@ -431,10 +434,15 @@ export function morphColour(morph = '') {
   return [0.82, 0.8, 0.78];
 }
 
+/** The dwarf balls of old stars: "Sph", "dSph", "dE". Read by their first letter they came out as spirals. */
+const isSpheroidal = (m) => /^D?SPH|^DE/.test(m);
+
 export function morphCode(morph = '') {
   const m = morph.toUpperCase();
-  if (m.startsWith('E')) return 0;
-  if (m.startsWith('S0') || m.startsWith('L')) return 1;
+  if (m.startsWith('E') || isSpheroidal(m)) return 0;
+  // Between a spheroidal and an irregular, and the blue compact dwarfs.
+  if (m === 'TR' || m.startsWith('BCD')) return 6;
+  if (m.startsWith('S0') || m.startsWith('SO') || m.startsWith('L')) return 1;
   if (isMagellanic(morph)) return m.includes('SB') || m.startsWith('IB') ? MAGELLANIC_BARRED : MAGELLANIC;
   if (m.includes('SB')) {
     if (m.includes('C') || m.includes('D') || m.includes('M')) return 5;
@@ -670,6 +678,13 @@ export class DeepField {
     geometry.setAttribute('iParams', this.galaxyParamsAttr);
     looks.forEach((array, k) => geometry.setAttribute(`iLook${'ABCD'[k]}`, new InstancedBufferAttribute(array, 4)));
     this.galaxyBaseLum = new Float32Array(count);
+    this.galaxyDim = new Float32Array(count).fill(1);
+    // How much of each is to be seen from home, and what that is worked out
+    // from: its brightness, and how thinly that is spread over the sky.
+    this.galaxyHome = new Float32Array(count).fill(1);
+    this.galaxyMag = Float32Array.from(list, (g) => g.mag ?? 12);
+    this.galaxySpread = Float32Array.from(list, (g) => (g.mag ?? 12) + 2.5 * Math.log10(Math.max((g.aMaj ?? 0.1) * (g.aMin ?? g.aMaj ?? 0.1) * 2827, 0.01)));
+    this._homeKey = '';
     for (let i = 0; i < count; i++) this.galaxyBaseLum[i] = params[i * 3 + 2];
     geometry.instanceCount = count;
 
@@ -677,6 +692,7 @@ export class DeepField {
       uniforms: {
         uPxPerRad: { value: 600 },
         uNearGain: { value: 1 },
+        uSmudge: { value: 0 },
         // Nothing below the first figure is drawn; between the two it fades in.
         // Both are apparent widths in CSS pixels.
         uSizeGate: { value: new Vector2(GALAXY_MIN_PX, GALAXY_FULL_PX) },
@@ -908,6 +924,7 @@ export class DeepField {
     this.galaxyOffsetAttr.needsUpdate = true;
 
     const kpc = sunDistanceKm / KPC_KM;
+    this._seeFromHome(kpc, viewPxPerRad);
     // From home the other galaxies are the faint smudges they are in the sky.
     this.galaxyMaterial.uniforms.uNearGain.value = 1 + 6.5 * clamp((kpc - 60) / 200, 0, 1);
     // Tens of thousands of particles summed into a pixel or two are a blazing
@@ -972,6 +989,29 @@ export class DeepField {
   }
 
   /**
+   * From inside the Milky Way the sky holds the galaxies an eye can find in
+   * it: the two Clouds of Magellan, and Andromeda and Triangulum as faint
+   * smudges. Everything else comes out with a telescope's zoom, or by leaving.
+   */
+  _seeFromHome(kpc, pxPerRad) {
+    const away = clamp((kpc - 40) / 160, 0, 1);
+    // A zoom gathers light as a telescope does.
+    const zoom = Math.max(0, 5 * Math.log10(Math.max(pxPerRad, 1) / 1100));
+    const key = `${away.toFixed(3)}|${zoom.toFixed(1)}`;
+    if (key === this._homeKey) return;
+    this._homeKey = key;
+    this.galaxyMaterial.uniforms.uSmudge.value = (1 - away) * clamp(1 - zoom / 2.5, 0, 1);
+    const params = this.galaxyParamsAttr.array;
+    for (let i = 0; i < this.galaxies.count; i++) {
+      const bright = clamp((6.6 + zoom - this.galaxyMag[i]) / 1.5, 0, 1);
+      const dense = clamp((15 + zoom * 0.35 - this.galaxySpread[i]) / 0.8, 0, 1);
+      this.galaxyHome[i] = away + (1 - away) * bright * dense;
+      params[i * 3 + 2] = this.galaxyBaseLum[i] * this.galaxyDim[i] * this.galaxyHome[i];
+    }
+    this.galaxyParamsAttr.needsUpdate = true;
+  }
+
+  /**
    * Scale one catalogue galaxy's painted disc, so the procedural universe can
    * fade it out while its sprite cloud takes over. Each galaxy keeps its own
    * factor until it is set back to 1.
@@ -979,7 +1019,8 @@ export class DeepField {
   setGalaxyDim(index, factor) {
     const attr = this.galaxyParamsAttr;
     if (!attr || index < 0 || index >= this.galaxies.count) return;
-    const value = this.galaxyBaseLum[index] * factor;
+    this.galaxyDim[index] = factor;
+    const value = this.galaxyBaseLum[index] * factor * this.galaxyHome[index];
     if (attr.array[index * 3 + 2] !== value) {
       attr.array[index * 3 + 2] = value;
       attr.needsUpdate = true;

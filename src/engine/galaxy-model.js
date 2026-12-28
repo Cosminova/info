@@ -154,6 +154,8 @@ export function makeModel(galaxy) {
     const { bulgePeak, bulgeScale, barLength, discPeak, discScale } = model;
     model.plain = { bulgePeak, bulgeScale, barLength, discPeak, discScale };
     vary(model, galaxy.seed >>> 0, galaxy.stage);
+    // A dwarf spheroidal is a thin, even scatter of old stars and nothing else.
+    if (galaxy.spheroidal) Object.assign(model, { agn: 0, jet: 0, shells: 0, dustDisc: 0, polarPeak: 0, ellipticalScale: radiusPc * 0.42, tint: [1, 1, 1] });
     const portrait = GALAXY_PORTRAITS[galaxy.id];
     if (portrait) portray(model, portrait);
     // The apparent shape of a real elliptical is measured.
@@ -476,6 +478,7 @@ export function catalogueShape(record, morph) {
   return {
     morph: GALAXY_PORTRAITS[record.id]?.morph ?? morph,
     stage: hubbleStage(record.morph),
+    spheroidal: /^d?sph|^dE/i.test(record.morph ?? ''),
     tilt: GALAXY_PORTRAITS[record.id]?.tilt,
     flattening: record.aMin && record.aMaj ? Math.min(1, Math.max(0.3, record.aMin / record.aMaj)) : undefined,
   };

@@ -113,10 +113,25 @@ REDSHIFT = {'Abell 2256': .0581, 'Abell 2065': .0726}
 CHIEF = {'M81 Group': 'Messier 81', 'M101 Group': 'Messier 101', 'M51 Group': 'NGC 5194', 'M74 Group': 'NGC 628', 'IC 342/Maffei Group': 'IC 342', 'Sculptor Group': 'NGC 253', 'Leo Triplet': 'NGC 3628', 'Centaurus A/M83 Group': 'Centaurus A', 'Dorado Group': 'NGC 1553', "Markarian's Chain": 'NGC 4406'}
 
 
+# Not galaxies of their own: star clouds, streams and clusters inside others.
+NOT_ONE = {'Large Sagittarius Star Cloud', 'NGC 371', 'Pisces Overdensity', 'Cloud-9', 'LEDA 677373'}
+# One galaxy under a second name in the source catalogues.
+TWICE = {'NGC0055', 'ESO 356-4', 'IC1613', 'UGC 10822', 'UGCA086'}
+# The Milky Way's smallest neighbours, whose boxes give distances in ways no
+# pattern reads: kiloparsecs, from the papers the articles cite.
+NEIGHBOURS = {'Draco II': 21.5, 'Ursa Major III': 10, 'Coma Berenices': 42, 'Virgo I': 91, 'Canes Venatici II': 160, 'Leo IV': 154, 'Carina III': 27.8, 'Triangulum II': 28.4,
+              'Reticulum II': 31.6, 'Grus II': 55, 'Aquarius IV': 109, 'Cetus III': 251, 'Antlia II': 130, 'Crater 2': 117.5, 'Boötes III': 46, 'Boötes I': 66, 'Bedin I': 8700, 'Eridanus II': 370}
+
+
+def likely_size(mag, d):
+    """How wide a galaxy of this brightness usually is, in kiloparsecs."""
+    return max(.15, min(60, 30 * 10 ** (-.17 * (mag - 5 * math.log10(d * 1e5) + 20.9))))
+
+
 def main():
     path = os.path.join(OUT, 'galaxies.json')
     data = json.load(open(path))
-    rows = [g for g in data['galaxies'] if not g.get('w')]
+    rows = [g for g in data['galaxies'] if not g.get('w') and g['id'] not in TWICE]
     for g in rows:
         g.pop('aka', None)
         if 'd0' in g: g['d'] = g.pop('d0')
@@ -143,7 +158,7 @@ def main():
     added, named, skipped = [], 0, []
     for page, text in pages.items():
         b = N.boxes(N.strip(text), r'Infobox galaxy(?! cluster)')
-        if page.startswith(('User', 'Template', 'Draft', 'Wikipedia', 'List')) or page == 'Milky Way': continue
+        if page.startswith(('User', 'Template', 'Draft', 'Wikipedia', 'List')) or page == 'Milky Way' or page in NOT_ONE: continue
         at = place(b)
         names = aliases(b, page)
         ids = [ident(n) for n in names]
@@ -152,10 +167,13 @@ def main():
         if z and z > .02 and (d is None or d > 1.35 * comoving(z) or d < .75 * comoving(z)): d = comoving(z)
         elif d is None and z: d = max(comoving(z), .5)
         elif d and z and z > .003 and not .3 < d / comoving(z) < 3: d = comoving(z)
+        known = NEIGHBOURS.get(re.sub(r'\s*\([^)]*\)$| Dwarf$', '', page))
+        if known: d = known / 1000
+        if at and at[0] >= 360: at = None
         found = next((index[i] for i in ids if i in index), None)
         if not found and at:
             size = first(N.plain(b.get('size_v') or '')) or .5
-            hit = near(at, min(.02, max(.004, size / 60 * .3)))
+            hit = near(at, .7 if d and d < .3 else min(.02, max(.004, size / 60 * .3)))
             if hit and (d is None or .5 < hit['d'] / d < 2): found = hit
         title = names[0]
         common = title if not CATALOGUE.match(title) or re.match(r'Messier', title) else next((n for n in names if re.search(r'\bGalax(y|ies)\b', n) and not CATALOGUE.match(n) and len(n) > 8 and not re.search(r'[\[\]\d:]', n)), None)
@@ -176,17 +194,18 @@ def main():
         elif maj and re.search(r"''|″|\"|arcsec", raw) and not re.search(r"(?<!')'(?!')", raw): maj, mnr = maj / 60, mnr and mnr / 60
         apart_mpc = d / (1 + z) if z and z > .1 else d
         kpc = maj and math.radians(maj) * apart_mpc * 1000
-        if not maj or not .2 < kpc < 260:
+        mag = first(N.plain(b.get('appmag_v') or b.get('appmag_b') or b.get('appmag_g') or ''))
+        # Nobody has missed a galaxy brighter than M33 next door.
+        if mag is None or mag < -23.8 + 5 * math.log10(d * 1e5) - 3 or (d < 5 and mag < 7): mag = (-6 if d < .5 else -10 if d < 5 else -13 if d < 8 else -20.4) + 5 * math.log10(d * 1e5)
+        usual = likely_size(mag, d)
+        if not maj or not .1 < kpc < 260 or not .12 < kpc / usual < 6:
             across = distance(b.get('size'))
-            kpc = across * 1000 if across and 2e-4 < across < .3 else 30
+            kpc = across * 1000 if across and .12 < across * 1000 / usual < 6 else usual
         # The size it would show if space had not grown on the way: the app draws it where it is now.
         maj2 = math.degrees(kpc / 1000 / d)
         ratio = min(1, max(.15, mnr / maj)) if maj and mnr and mnr <= maj * 1.01 else .7
-        mag = first(N.plain(b.get('appmag_v') or b.get('appmag_b') or b.get('appmag_g') or ''))
-        limit = -23.8 + 5 * math.log10(d * 1e5)
-        if mag is None or mag < limit - 3: mag = -20.4 + 5 * math.log10(d * 1e5)
         g = {'id': title, 'ra': round(at[0], 5), 'dec': round(at[1], 5), 'd': N.rounded(d, 5), 'dm': 'z' if z and z > .02 else 'ri', 'mag': round(mag, 2),
-             'aMaj': N.rounded(maj2, 4), 'aMin': N.rounded(maj2 * ratio, 4), 'morph': morph(b.get('type')) or ('E' if z and z > .3 else 'Sb'), 'p': N.unit(*at), 'w': 1}
+             'aMaj': N.rounded(maj2, 4), 'aMin': N.rounded(maj2 * ratio, 4), 'morph': morph(b.get('type')) or ('E' if z and z > .3 else 'Sph' if d < .5 else 'Sb'), 'p': N.unit(*at), 'w': 1}
         if common and common != title: g['name'] = common
         if z: g['z'] = z
         extra = [n for n in others if ident(n) not in (ident(title), ident(common or ''))][:5]

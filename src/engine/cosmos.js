@@ -891,6 +891,9 @@ export class Cosmos {
         const i3 = i * 3;
         const d = Math.hypot(df.galaxyWorld[i3] - cam.x, df.galaxyWorld[i3 + 1] - cam.y, df.galaxyWorld[i3 + 2] - cam.z);
         const radius = Math.max(df.galaxySizeKm[i] * 0.5, 300 * PC_KM);
+        // One flown right up to is always there, whatever home could see of it.
+        // Nor does the eye make out a shape in those it can see.
+        if ((df.galaxyHome[i] < 0.02 || df.galaxyMaterial.uniforms.uSmudge.value > 0.5) && d > radius * 6) continue;
         if ((radius / Math.max(d, 1)) * cssPerRad > floor) {
           const frame = this._catalogFrame(i);
           wanted.push({ frame, px: pxOf(frame) });

@@ -2034,7 +2034,7 @@ function setView(key, enabled) {
       state.showNebulae = enabled;
       break;
     case 'richSky':
-      state.skyGain = enabled ? 2.3 : 1;
+      state.skyGain = enabled ? 1.3 : 1;
       break;
     case 'glare':
       starOptics.glare.value = enabled ? 1 : 0;
@@ -2585,6 +2585,8 @@ function exoFlux(luminositySol, au) {
 const tmpDot = new Vector3();
 /** Disc size, in pixels, past which a world needs no glow to be seen. */
 const GLOW_GONE_PX = 44;
+/** How bright the band of the Milky Way is: as in a long exposure under a dark sky. */
+const MILKY_WAY_GAIN = 1.15;
 
 /** The colour each of our own worlds is from far away. */
 const GLOW_TINTS = {
@@ -4876,7 +4878,7 @@ function frame(now) {
   sun.group.visible = !decked;
   if (exoSystem) exoSystem.star.group.visible = !decked;
   milkyWay.mesh.visible = state.showMilkyWay !== false && panoramaFade > 0.03 && starsLeft > 0.02;
-  milkyWay.update({ exposure: 0.55, intensity: 0.5 * panoramaFade * starsLeft * (state.skyGain ?? 1), atmosphere: null });
+  milkyWay.update({ exposure: 0.55, intensity: MILKY_WAY_GAIN * panoramaFade * starsLeft * (state.skyGain ?? 1), atmosphere: null });
 
   // A narrower field is a bigger telescope. The same starlight falls across more
   // pixels, so fainter stars lift out of the background the further you zoom —

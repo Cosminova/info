@@ -645,7 +645,7 @@ export class GalaxySprites {
         u.uW.value.copy(f.w).multiplyScalar(PC_KM);
         u.uN.value.copy(f.n).multiplyScalar(PC_KM);
         u.uPxPerRad.value = pxPerRad;
-        u.uOpacity.value = slot.fade;
+        u.uOpacity.value = slot.fade * (f.spheroidal ? 0.45 : 1);
         u.uMaxPx.value = this.maxPointPx;
         u.uKnotPc.value = (f.radiusKm / PC_KM) * 0.0076;
         if (u.uPixelRatio) u.uPixelRatio.value = pixelRatio;
