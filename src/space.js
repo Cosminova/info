@@ -27,7 +27,6 @@ import {
   Vector3,
   WebGLRenderer,
   WebGLRenderTarget,
-  Vector4,
   ShaderMaterial,
 } from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
@@ -52,6 +51,7 @@ import { createEventBar } from './ui/event-bar.js';
 import { OldestLight, OLDEST_LIGHT_KM } from './engine/oldest-light.js';
 import { Universe, CHARON_SHARE } from './engine/universe.js';
 import { Planet, worldOptions } from './engine/planet.js';
+import { shadowsOn } from './engine/eclipse-light.js';
 import { Star, apparentMagnitude, pointVisibility, lensTransmission, starOptics } from './engine/star.js';
 import { createRings } from './engine/rings.js';
 import { physicalFor } from './engine/physical-data.js';
@@ -2574,11 +2574,7 @@ const tmpVector = new Vector3();
 const tmpViewDir = new Vector3();
 const tmpViewLocal = new Vector3();
 const tmpProj = new Vector3();
-const tmpOcculter = new Vector4();
-const tmpOcculter2 = new Vector4();
 const tmpShine = new Vector3();
-const tmpOccWorld = new Vector3();
-const tmpSunWorld = new Vector3();
 const tmpRoamLocal = new Vector3();
 let lastFrame = performance.now();
 let smoothedFps = 60;
@@ -2767,7 +2763,9 @@ function addExoDot(body, distanceKm, flux, apparentPixels) {
  */
 function targetLensTransmission(starPosition, starRadius, cameraPosition) {
   const target = surfaceOf(state.target);
-  return target ? lensTransmission(cameraPosition, starPosition, starRadius, target.position, target.radius) : 1;
+  if (!target) return 1;
+  // Behind the world being looked at, or behind a moon of it in its sky.
+  return Math.min(target.planet.sunLeft ?? 1, lensTransmission(cameraPosition, starPosition, starRadius, target.position, target.radius));
 }
 
 function exoSunIntensity(flux, referenceFlux, exposure) {
@@ -2777,6 +2775,23 @@ function exoSunIntensity(flux, referenceFlux, exposure) {
   // same white as everything else. Continuous at relative = 1.
   const rolled = relative <= 1 ? relative : Math.log2(relative + 1);
   return Math.min(rolled, 2.6) * exposure;
+}
+
+/** What is in front of its sun for a world of the visited system, and how wide that sun is. */
+function exoShadows(item, sun, unspin) {
+  const body = (other) => ({ at: other.local, radius: other.spec.radiusKm, air: Boolean(other.spec.atmosphere) });
+  const planet = item.planetItem;
+  const others = planet
+    ? [planet, ...planet.moons.filter((moon) => moon !== item)]
+    : [...item.moons, ...exoSystem.planets.filter((other) => other !== item)];
+  const sunRadius = sun.star.radius;
+  const { occluder, occluder2, air } = shadowsOn(item.local, item.spec.radiusKm, sun.local, sunRadius,
+    others.filter((other) => other.local).map(body), (v) => (unspin ? v.applyQuaternion(unspin) : v));
+  return {
+    occluder, occluder2,
+    umbraLight: air ? UMBRA_REFRACTED_LIGHT : 0,
+    sunAngular: Math.min(Math.asin(Math.min(sunRadius / Math.max(sun.local.distanceTo(item.local), 1), 1)), 0.12),
+  };
 }
 
 /**
@@ -4655,7 +4670,6 @@ function frame(now) {
     const irradiance = 1 / Math.max(sunDistanceAu * sunDistanceAu, 1e-6);
     const sunDistKm = bodyState.position.distanceTo(sunState.position);
     const sunAngular = SUN.radiusKm / Math.max(sunDistKm, 1);
-    let occluder;
     let shineDir;
     let shine = 0;
     let tideDir;
@@ -4685,59 +4699,19 @@ function frame(now) {
     // shadow onto the planet, which is the spot you can watch cross Jupiter's
     // cloud tops — so the search covers the primary, the siblings and the
     // satellites rather than just the parent.
-    //
-    // The two deepest are kept. One is nearly always enough, but a moon can be
-    // inside its planet's shadow and another moon's at the same time, and with
-    // one slot the second shadow silently disappears.
-    let occluder2;
-    let umbraLight = 0;
-    let bestDepth = -Infinity;
-    let secondDepth = -Infinity;
+    const inFront = [];
     for (const [otherKey, other] of planets) {
       if (otherKey === key) continue;
       const otherSpec = other.spec;
-      const related =
-        otherSpec.parent === key ||
-        otherSpec.key === host ||
-        (host && otherSpec.parent === host);
-      if (!related) continue;
+      if (otherSpec.parent !== key && otherSpec.key !== host && !(host && host !== 'sun' && otherSpec.parent === host)) continue;
       const otherState = universe.get(otherKey);
-      if (!otherState) continue;
-      tmpOccWorld.copy(otherState.position).sub(bodyState.position);
-      const dist = tmpOccWorld.length();
-      if (dist <= otherSpec.radiusKm) continue;
-      // How far inside the shadow the body sits, as an angle: the occulter's
-      // angular radius less its angular distance from the sun. Positive means
-      // the sun's centre is covered.
-      const occAng = Math.asin(Math.min(otherSpec.radiusKm / dist, 0.999));
-      tmpOccWorld.divideScalar(dist);
-      tmpSunWorld.copy(sunState.position).sub(bodyState.position).normalize();
-      const sepAng = Math.acos(clamp(tmpOccWorld.dot(tmpSunWorld), -1, 1));
-      const depth = occAng - sepAng;
-      // Anything more than the sun's own angular radius short of contact casts
-      // no penumbra here either.
-      if (depth < -sunAngular || depth < secondDepth) continue;
-      // An occulter with an atmosphere refracts a little reddened sunlight into
-      // its own shadow, which is what keeps an eclipsed body visible. An airless
-      // one casts a shadow that is simply dark.
-      if (otherSpec.atmosphere) umbraLight = UMBRA_REFRACTED_LIGHT * (eclipses.active ? 9 : 1); // exposed for the red Moon, as a photograph is
-      tmpVector.copy(otherState.position).sub(bodyState.position).applyQuaternion(inverse);
-      if (depth >= bestDepth) {
-        // Demote the previous best rather than dropping it.
-        if (bestDepth > -Infinity) {
-          secondDepth = bestDepth;
-          tmpOcculter2.copy(tmpOcculter);
-          occluder2 = tmpOcculter2;
-        }
-        bestDepth = depth;
-        tmpOcculter.set(tmpVector.x, tmpVector.y, tmpVector.z, otherSpec.radiusKm);
-        occluder = tmpOcculter;
-      } else {
-        secondDepth = depth;
-        tmpOcculter2.set(tmpVector.x, tmpVector.y, tmpVector.z, otherSpec.radiusKm);
-        occluder2 = tmpOcculter2;
-      }
+      if (otherState) inFront.push({ at: otherState.position, radius: otherSpec.radiusKm, air: Boolean(otherSpec.atmosphere) });
     }
+    const { occluder, occluder2, air } = shadowsOn(bodyState.position, planet.radius, sunState.position, SUN.radiusKm, inFront, (v) => v.applyQuaternion(inverse));
+    // An occulter with an atmosphere refracts a little reddened sunlight into
+    // its own shadow, which is what keeps an eclipsed body visible. An airless
+    // one casts a shadow that is simply dark.
+    const umbraLight = air ? UMBRA_REFRACTED_LIGHT * (eclipses.active ? 9 : 1) : 0; // exposed for the red Moon, as a photograph is
 
     patchTotal += planet.update({
       cameraLocal: tmpCameraLocal,
@@ -4876,6 +4850,7 @@ function frame(now) {
         viewLocal: tmpViewLocal,
         coneCos,
         groundKm: cameraGround.key === item.spec.key ? cameraGround.km : 0,
+        ...exoShadows(item, light.sun, unspin),
       });
       if (item.rings) {
         const u = item.rings.material.uniforms;
@@ -4910,6 +4885,7 @@ function frame(now) {
         viewLocal: moon.spec.radiusKm / distance > 0.04 ? null : tmpViewDir,
         coneCos: moon.spec.radiusKm / distance > 0.04 ? -1 : coneCos,
         groundKm: cameraGround.key === moon.spec.key ? cameraGround.km : 0,
+        ...exoShadows(moon, light.sun, null),
       });
     }
   }

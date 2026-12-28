@@ -136,7 +136,7 @@ export class SurfaceScatter {
     if(!this.group.visible)return;
     const dir=eye.clone().normalize(),now=performance.now()/1000;this.eyeDir=dir;
     if(!this.anchored||eye.distanceTo(this.group.position)>Math.abs(groundKm)+2)this._rebase(dir);
-    const day=Math.max(.008,Math.min(1,(dir.dot(this.planet.material.uniforms.uSunDir.value)+.05)/.2));
+    const day=Math.max(.008,Math.min(1,(dir.dot(this.planet.material.uniforms.uSunDir.value)+.05)/.2)*(.04+.96*(this.planet.sunLeft??1)));
     for(const mesh of [this.rocks,this.grass]){mesh.material.uniforms.day.value=day;mesh.material.uniforms.clock.value=now;mesh.material.uniforms.eye.value.copy(eye).sub(this.group.position);}
     if(!this.scanAt||dir.distanceTo(this.scanAt)*this.planet.radius>.012)this._scan(dir,now);
     if(this.pending)return;

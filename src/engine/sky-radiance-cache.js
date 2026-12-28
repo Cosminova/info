@@ -1,4 +1,4 @@
-import { Camera, HalfFloatType, LinearFilter, Matrix3, Mesh, PlaneGeometry, RepeatWrapping, Scene, ShaderMaterial, Vector3, WebGLRenderTarget } from 'three';
+import { Camera, HalfFloatType, LinearFilter, Matrix3, Mesh, PlaneGeometry, RepeatWrapping, Scene, ShaderMaterial, Vector3, Vector4, WebGLRenderTarget } from 'three';
 
 // Integrate the same atmospheric shader into a direction-space LUT. It is
 // independent of camera rotation, with quadratic elevation mapping concentrating
@@ -8,6 +8,7 @@ export class SkyRadianceCache {
     this.basis = new Matrix3();
     this.lastEye = new Vector3(Infinity,0,0);
     this.lastSun = new Vector3();
+    this.lastShade = new Vector4();
     this.lastGround = Infinity;
     this.lastAt = -Infinity;
     this.scene = new Scene(); this.camera = new Camera();
@@ -45,9 +46,10 @@ export class SkyRadianceCache {
     const active = eye.length() - u.uRadius.value < 35 && eye.length() > u.uRadius.value;
     for (const e of this.entries) e.material.uniforms.uUseSkyLut.value = active ? 1 : 0;
     if (!active) return;
+    const shade = u.uOcculter.value;
     const now = performance.now(), ground = u.uGroundKm.value;
     const fog = this.entries.map(e => e.material.uniforms.uFogMix.value).join(',');
-    if (eye.distanceTo(this.lastEye) < 0.025 && sun.distanceTo(this.lastSun) < 0.001 && Math.abs(ground-this.lastGround)<0.01 && now-this.lastAt<800 && fog===this.lastFog) return;
+    if (eye.distanceTo(this.lastEye) < 0.025 && sun.distanceTo(this.lastSun) < 0.001 && Math.abs(ground-this.lastGround)<0.01 && now-this.lastAt<800 && shade.distanceTo(this.lastShade)<30 && fog===this.lastFog) return;
     const up = eye.clone().normalize();
     const east = new Vector3().crossVectors(Math.abs(up.y)<0.95?new Vector3(0,1,0):new Vector3(1,0,0),up).normalize();
     const north = new Vector3().crossVectors(up,east);
@@ -57,7 +59,7 @@ export class SkyRadianceCache {
       this.mesh.material=e.bake; renderer.setRenderTarget(e.target); renderer.clear(); renderer.render(this.scene,this.camera);
     }
     renderer.setRenderTarget(previous);
-    this.lastEye.copy(eye); this.lastSun.copy(sun); this.lastGround=ground; this.lastAt=now; this.lastFog=fog; this.updates++;
+    this.lastEye.copy(eye); this.lastSun.copy(sun); this.lastShade.copy(shade); this.lastGround=ground; this.lastAt=now; this.lastFog=fog; this.updates++;
   }
   dispose() { for(const e of this.entries){e.target.dispose();e.bake.dispose();} this.mesh.geometry.dispose(); }
 }

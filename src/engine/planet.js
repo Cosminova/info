@@ -46,7 +46,8 @@ import {
 import { CubeSphere } from './cubesphere.js';
 import { hydrostaticAxes, isLocked, rotationalAxes } from './figures.js';
 import { bodyGeology } from './geology.js';
-import { SHADOW_GLSL } from './shadow-glsl.js';
+import { ECLIPSE_GLSL, SHADOW_GLSL } from './shadow-glsl.js';
+import { sunLeftAt } from './eclipse-light.js';
 import { GROUND_DETAIL_GLSL, groundTextureUniforms } from './ground-detail-glsl.js';
 import { CRATER_DETAIL_MARGIN, CRATER_LACUNARITY, TERRAIN_GLSL } from './terrain-glsl.js';
 import { CACHE_GLSL, TerrainCache } from './terrain-cache.js';
@@ -1910,7 +1911,8 @@ uniform float uWaveTime;
     // Fill for what the sun does not reach directly: skylight under an
     // atmosphere, and on an airless world the much fainter light thrown back
     // off the sunlit ground around. Without it every shadow is a hole.
-    float dayside = smoothstep(-0.08, 0.15, dot(dir, uSunDir)) * eclipse;
+    // In the middle of an eclipse there is still the light of the sky beyond it.
+    float dayside = smoothstep(-0.08, 0.15, dot(dir, uSunDir)) * max(eclipse, uAtmosphereDensity > 0.0 ? 0.04 : 0.0);
     // Shade is lit from above by the sky, in the sky's colour, and from below
     // by the sunlit ground in front of it, in the ground's.
     float facesUp = 0.5 + 0.5 * dot(normal, dir);
@@ -2598,6 +2600,7 @@ const SKY_INSCATTER_FRAGMENT = /* glsl */ `
   // over a lit surface instead of a black sky, and at uBrightness it drowns it.
   uniform float uFromSpace;
 
+  ${ECLIPSE_GLSL}
   ${SKY_WEATHER_GLSL}
 
   void main() {
@@ -2657,7 +2660,12 @@ const SKY_INSCATTER_FRAGMENT = /* glsl */ `
       vec3 tau = uRayleigh * (viewColumn.x + lightColumn.x)
         + vec3(uMie * (viewColumn.y + lightColumn.y)) + uAbsorb * (viewColumn.x + lightColumn.x);
       vec3 transmittance = exp(-tau);
-      sumMany += density.x * exp(-tau * 0.42) * dt;
+      // In the shadow of a moon the air overhead goes dark, while beyond the
+      // edge of that shadow it is still day: an eclipse has a sunset all the
+      // way round its horizon. Light that has bounced gets in a little.
+      float left = sunLeft(p);
+      transmittance *= left;
+      sumMany += density.x * exp(-tau * 0.42) * dt * mix(0.025, 1.0, left);
       // Under a low sun the air over the ground is lit by little but the
       // single-scattered beam, which leaves a hard edge along the terminator
       // from space; the ground's own light fades gradually there, so this does too.
@@ -2681,7 +2689,7 @@ const SKY_INSCATTER_FRAGMENT = /* glsl */ `
       float sunUp = dot(normalize(origin), uSunDir);
       float day = smoothstep(-0.18, 0.35, sunUp);
       float lift = max(dot(ray, normalize(origin)), 0.0);
-      vec3 deck = uDeckTint * uSunColour * min(uSunIntensity, 2.4)
+      vec3 deck = uDeckTint * uSunColour * min(uSunIntensity, 2.4) * mix(0.03, 1.0, sunLeft(origin))
         * day * (0.16 + 0.1 * lift + 0.12 * pow(max(mu, 0.0), 6.0));
       float fog = gSkyward ? 1.0 : 1.0 - exp(-len / (uScaleHeight * 2.0));
       colour = mix(colour, deck, uOvercast * fog);
@@ -3213,6 +3221,9 @@ export class Planet {
     const zenith = 0.14 * air.density;
     const uniforms = {
       uSunDir: { value: new Vector3(1, 0, 0) },
+      uOcculter: this.material.uniforms.uOcculter,
+      uOcculter2: this.material.uniforms.uOcculter2,
+      uSunAngular: this.material.uniforms.uSunAngular,
       uCameraLocal: { value: new Vector3() },
       uRadius: { value: this.radius },
       uShellRadius: { value: shellRadius },
@@ -3731,13 +3742,18 @@ export class Planet {
       this._lavaAt = clock;
     }
     if (sunColour) u.uSunColour.value.copy(sunColour);
-    if (sunIntensity !== undefined) u.uSunIntensity.value = sunIntensity;
     if (sunAngular !== undefined) u.uSunAngular.value = sunAngular;
     if (occluder) u.uOcculter.value.copy(occluder);
     else u.uOcculter.value.w = 0;
     if (occluder2) u.uOcculter2.value.copy(occluder2);
     else u.uOcculter2.value.w = 0;
     u.uUmbraLight.value = umbraLight ?? 0;
+    // How much of the sun is showing where the camera is.
+    this.sunLeft = sunLeftAt(cameraLocal, sunLocal, u.uSunAngular.value, occluder, occluder2);
+    // Standing in the shadow the eye opens up, so the ground is dim and not
+    // black, and the day still going on past its edge glows along the horizon.
+    const adapted = 1 + 14 * (1 - clamp(this.sunLeft / 0.05, 0, 1)) * clamp(2 - (cameraLocal.length() - this.radius) / 40, 0, 1);
+    if (sunIntensity !== undefined) u.uSunIntensity.value = sunIntensity * adapted;
     if (shineDir) u.uShineDir.value.copy(shineDir);
     if (shine !== undefined) u.uShine.value = shine;
     if (shineColour) u.uShineColour.value.copy(shineColour);
@@ -3801,7 +3817,7 @@ export class Planet {
       a.uCameraLocal.value.copy(cameraLocal);
       a.uSunDir.value.copy(sunLocal);
       if (sunColour) a.uSunColour.value.copy(sunColour);
-      if (sunIntensity !== undefined) a.uSunIntensity.value = sunIntensity;
+      if (sunIntensity !== undefined) a.uSunIntensity.value = sunIntensity * adapted;
 
       // One or the other, never both: the haze is the view of the air from
       // outside it and the sky is the view from within, and they are two
@@ -3831,7 +3847,10 @@ export class Planet {
         const twilight = clamp((sunUp + 0.14) / 0.24, 0, 1);
         const thick = 1 - Math.exp(-(spec.atmosphere.density ?? 1) * 1.6);
         const low = clamp(1 - (r - this.radius) / (thickness * 0.5), 0, 1);
-        this.daylight = twilight * twilight * (3 - 2 * twilight) * thick * low;
+        // An eye used to the day sees the sky go dark only as the last of the
+        // sun does, and then the stars are out.
+        const shown = clamp(this.sunLeft / 0.05, 0, 1);
+        this.daylight = twilight * twilight * (3 - 2 * twilight) * thick * low * (0.32 + 0.68 * shown);
         // Under a closed deck the stars are gone by night as well as by day.
         this.daylight = Math.max(this.daylight, (spec.atmosphere.overcast ?? 0) * low);
       }

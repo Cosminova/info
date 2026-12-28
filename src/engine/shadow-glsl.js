@@ -169,7 +169,9 @@ export const SHADOW_GLSL = /* glsl */ `
     float dist = length(toCentre);
     if (dist <= radius * 1.0001) return 0.0;
     float occRadius = asin(clamp(radius / dist, 0.0, 0.999999));
-    float separation = acos(clamp(dot(toCentre / dist, sunDir), -1.0, 1.0));
+    // By the tangent: the cosine of a small angle is one to every digit there is,
+    // and from it the small suns of the outer planets gave shadows with steps.
+    float separation = atan(length(cross(toCentre, sunDir)), dot(toCentre, sunDir));
     return sunCoveredByDisc(separation, occRadius, sunRadius);
   }
 
@@ -186,5 +188,23 @@ export const SHADOW_GLSL = /* glsl */ `
     if (opticalDepth <= 0.0) return 1.0;
     float mu = max(abs(sinElevation), 0.015);
     return exp(-opticalDepth / mu);
+  }
+`;
+
+/** For the air and the clouds, which stand in the same shadows as the ground does. */
+export const ECLIPSE_GLSL = /* glsl */ `
+  // Bodies in front of the sun: where from this one's middle, and how large, km.
+  uniform vec4 uOcculter;
+  uniform vec4 uOcculter2;
+  uniform float uSunAngular;
+  #ifndef PI
+  #define PI 3.14159265
+  #endif
+  ${SHADOW_GLSL}
+  float sunLeft(vec3 p) {
+    float left = 1.0;
+    if (uOcculter.w > 1.0) left *= 1.0 - sunCoveredBySphere(uOcculter.xyz - p, uOcculter.w, uSunDir, max(uSunAngular, 4e-4));
+    if (uOcculter2.w > 1.0) left *= 1.0 - sunCoveredBySphere(uOcculter2.xyz - p, uOcculter2.w, uSunDir, max(uSunAngular, 4e-4));
+    return left;
   }
 `;

@@ -1,3 +1,4 @@
+import { ECLIPSE_GLSL } from './shadow-glsl.js';
 import { BackSide, Mesh, ShaderMaterial, SphereGeometry } from 'three';
 
 /**
@@ -33,7 +34,7 @@ export const CLOUD_SHADOW_GLSL = /* glsl */ `
 // than its texels go, and fade brings the volume in as the flat layer goes.
 export function createVolumeClouds(surface, radius, baseKm, thicknessKm, { flattening = 0, photographed = false } = {}) {
   const uniforms = {};
-  for (const key of ['uCameraLocal','uRadius','uCloudCover','uCloudFreq','uCloudSeed','uCloudTint','uSunDir','uSunColour','uSunIntensity','uPixelsPerRadian']) uniforms[key] = surface.uniforms[key];
+  for (const key of ['uCameraLocal','uRadius','uCloudCover','uCloudFreq','uCloudSeed','uCloudTint','uSunDir','uSunColour','uSunIntensity','uPixelsPerRadian','uOcculter','uOcculter2','uSunAngular']) uniforms[key] = surface.uniforms[key];
   uniforms.uCloudBase = {value:radius+baseKm};
   uniforms.uCloudTop = {value:radius+baseKm+thicknessKm};
   uniforms.uFade = {value:1};
@@ -54,6 +55,7 @@ export function createVolumeClouds(surface, radius, baseKm, thicknessKm, { flatt
       #include <logdepthbuf_pars_fragment>
       varying vec3 vLocal; varying vec3 vViewRay;
       uniform vec3 uCameraLocal,uSunDir,uCloudTint,uSunColour;
+      ${ECLIPSE_GLSL}
       uniform float uRadius,uCloudBase,uCloudTop,uCloudCover,uCloudFreq,uCloudSeed,uSunIntensity,uPixelsPerRadian,uFade,uStretch;
       #ifdef PHOTOGRAPHED
       uniform sampler2D uCloudMap;
@@ -177,6 +179,8 @@ export function createVolumeClouds(surface, radius, baseKm, thicknessKm, { flatt
         // Droplets throw light forward: the bright rim of a cloud before the sun.
         float phase=mix(1.0,.55*lobe(mu,.62)+.45*lobe(mu,-.18),.42);
         phase=min(phase,2.4);
+        // One reading for the whole ray: a shadow is far wider than the deck is deep.
+        float shaded=mix(.02,1.0,sunLeft(eye+ray*mix(start,end,.5)));
         vec3 sum=vec3(0.0);
         for(int i=0;i<24;i++){
           if(float(i)>=steps)break;
@@ -191,7 +195,7 @@ export function createVolumeClouds(surface, radius, baseKm, thicknessKm, { flatt
           float shadow=max(exp(-deep*2.6),.42*exp(-deep*.55));
           float h=clamp((length(p)-uCloudBase)/(uCloudTop-uCloudBase),0.0,1.0);
           float sun=smoothstep(-.06,.06,dot(normalize(p),uSunDir));
-          vec3 lit=uCloudTint*uSunColour*uSunIntensity*(.02+sun*(shadow*.68*phase+mix(.07,.2,h)));
+          vec3 lit=uCloudTint*uSunColour*uSunIntensity*shaded*(.02+sun*(shadow*.68*phase+mix(.07,.2,h)));
           float a=1.0-exp(-den*stepKm*1.9);sum+=trans*a*lit;trans*=1.0-a;
           if(trans<.015)break;
         }

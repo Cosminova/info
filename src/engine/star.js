@@ -658,7 +658,7 @@ export class Star {
       f.uSpikes.value = Math.max(1 - clamp((discRadiusPx - 4) / 40, 0, 1), 0.3);
       f.uResolved.value = clamp((discRadiusPx - 14) / 30, 0, 1);
       f.uIntensity.value = (0.25 + 0.95 * Math.sqrt(g)) * smooth(g / 0.012)
-        * (1 - 0.62 * f.uResolved.value) * (1 - f.uResolved.value * (1 - this.glareShare)) * visibility * Math.max(lensTransmission, 0.35) * starOptics.glare.value;
+        * (1 - 0.62 * f.uResolved.value) * (1 - f.uResolved.value * (1 - this.glareShare)) * visibility * Math.max(lensTransmission, 0.35) * smooth(lensTransmission / 0.02) * starOptics.glare.value;
     }
   }
 }
