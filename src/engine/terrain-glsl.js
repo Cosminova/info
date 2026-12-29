@@ -195,7 +195,7 @@ export const TERRAIN_GLSL = /* glsl */ `
       if (i >= octaves) break;
       vec4 n = noised(p * freq);
       sum.x += amp * n.x;
-      sum.yzw += amp * freq * (accum * n.yzw);
+      sum.yzw += amp * freq * (n.yzw * accum);
       accum = rot * accum;
       p = rot * p;
       freq *= lacunarity;
@@ -251,9 +251,9 @@ export const TERRAIN_GLSL = /* glsl */ `
       if (w <= 0.0) break;
       vec4 n = noised(p * freq);
       float r1 = 1.0 - abs(n.x);
-      vec3 dr = 2.0 * r1 * -sign(n.x) * (accum * n.yzw) * freq;
+      vec3 dr = 2.0 * r1 * -sign(n.x) * (n.yzw * accum) * freq;
       if (i < 2) {
-        gErodedLead -= amp * w * 2.0 * r1 * n.x / sqrt(n.x * n.x + 0.03) * (accum * n.yzw) * freq;
+        gErodedLead -= amp * w * 2.0 * r1 * n.x / sqrt(n.x * n.x + 0.03) * (n.yzw * accum) * freq;
       }
       float damp = 1.0 / (1.0 + dot(built, built) * damping);
       sum.x += amp * (r1 * r1 - 0.42) * damp * w;
@@ -1217,8 +1217,11 @@ export const TERRAIN_GLSL = /* glsl */ `
     float x = away / valleyWidth;
     float valley = (1.0 - x * x) * (1.0 - x * x) * low;
     vec3 dValley = sign(line.x) * line.yzw * freq / steepness * (-4.0 * x * (1.0 - x * x) / valleyWidth * low);
-    float channel = (1.0 - smoothstep(widthRad * 0.6, widthRad, away)) * smoothstep(0.02, 0.2, low);
-    t.x = seaKm + above * (1.0 - 0.85 * valley);
+    float bank = above * (1.0 - 0.85 * valley);
+    // Water only where the valley floor is already near the sea: cut down to it
+    // from high country, the channel was a slot with sheer sides.
+    float channel = (1.0 - smoothstep(widthRad * 0.3, widthRad, away)) * (1.0 - smoothstep(0.04, 0.14, bank));
+    t.x = seaKm + bank;
     t.yzw = t.yzw * (1.0 - 0.85 * valley) - dValley * (0.85 * above);
     t.x = mix(t.x, seaKm - 0.03, channel);
     t.yzw *= 1.0 - channel;

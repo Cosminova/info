@@ -5,6 +5,7 @@ import { GROUND_LIFE_GLSL, GROUND_PHOTO_GLSL, groundPhotoUniforms } from './grou
 import { SurfaceScatter } from './surface-scatter.js';
 import { SkyRadianceCache, SKY_WEATHER_GLSL } from './sky-radiance-cache.js';
 import { TEST_WORLD_GLSL } from './test-world.js';
+import { MOUNTAINS_GLSL } from './mountains-glsl.js';
 import {
   AddEquation,
   AdditiveBlending,
@@ -337,6 +338,7 @@ const FRACTURE_GLSL = /* glsl */ `
  */
 const RELIEF_GLSL = /* glsl */ `
   ${TEST_WORLD_GLSL}
+  ${MOUNTAINS_GLSL}
 
   // One uniform per knob rather than packed vectors, so that every process can be
   // switched off by itself from a test or a diagnostic view. Telling a procedural
@@ -457,7 +459,35 @@ const RELIEF_GLSL = /* glsl */ `
       t.x += rough.x * scale;
       t.yzw += rough.yzw * uCraterFreq * 0.6 * scale;
     }
-    if (uErosion > 0.0001) {
+    // Bare mountain against drift; nothing is cut into the drift.
+    float bare = 1.0;
+    // Worlds nobody has mapped get whole mountain ranges; measured ones only
+    // the worn relief their maps are too coarse to show.
+    bool invented = uTerrain > 0.00001;
+    // No taller than rock stands for the width of its range.
+    float peakKm = min(uErosion * 1.7 + uExoMountains.x * 0.3, 0.24 * uRadius / (uErosionFreq * 1.5));
+    if (invented && peakKm > 0.0001) {
+      float freq = uErosionFreq * 1.5;
+      // The mesh is as fine across the view as along it, so ranges are kept by
+      // distance alone; thinned for the low angle as well, they sank into the
+      // plain a few dozen kilometres out and the horizon was empty.
+      float away = length(uCameraLocal - d * uRadius) / uRadius / uPixelsPerRadian;
+      float carried = min(pixelAngle, away * 12.0);
+      float octaves = min(log2(0.3 / max(carried * freq, 1e-12)), uErosionOctaves - 0.6);
+      if (octaves > 0.0) {
+        // Belts of ranges a few hundred kilometres wide, lower hills between.
+        vec4 belt = fbmd(d * 5.0 + vec3(mod(uSurfaceSeed * 0.171, 37.0), 3.1, 5.3), 3, 2.0, 0.5);
+        float b = clamp((belt.x + 0.2) / 0.45, 0.0, 1.0);
+        float highland = 0.3 + 0.7 * b * b * (3.0 - 2.0 * b);
+        vec3 highlandSlope = belt.yzw * 5.0 * (0.7 * 6.0 * b * (1.0 - b) / 0.45);
+        vec3 q = d * freq + vec3(mod(uSurfaceSeed * 0.613, 53.0), 7.7, mod(uSurfaceSeed * 0.287, 47.0));
+        vec4 peaks = mountaind(q, octaves, 0.34, bare);
+        t.x += peaks.x * peakKm * highland;
+        t.yzw += (peaks.yzw * freq * highland + peaks.x * highlandSlope) * peakKm;
+        broad += gMountainLead * freq * highland * peakKm;
+      }
+    }
+    if (!invented && uErosion > 0.0001) {
       float octaves = min(log2(0.5 / max(pixelAngle * uErosionFreq, 1e-12)), uErosionOctaves);
       if (octaves > 0.0) {
         float highland = 1.0;
@@ -467,11 +497,6 @@ const RELIEF_GLSL = /* glsl */ `
           vec3 albedo = textureLod(uHighlandMap, vec2(0.5 + lon / 6.2831853, 0.5 + lat / 3.14159265), 5.0).rgb;
           float luma = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
           highland = mix(0.12, 1.0, smoothstep(uHighlandSplit * 0.8, uHighlandSplit * 1.25, luma));
-        } else if (uTerrain > 0.0) {
-          // No photograph to say where the high ground is: ranges run in belts
-          // a few hundred kilometres wide, with plains between them.
-          float belt = fbmd(d * 5.0 + vec3(mod(uSurfaceSeed * 0.171, 37.0), 3.1, 5.3), 3, 2.0, 0.5).x;
-          highland = mix(0.3, 1.0, smoothstep(-0.15, 0.25, belt));
         }
         vec3 q = d * uErosionFreq + vec3(mod(uSurfaceSeed * 0.613, 53.0), 7.7, mod(uSurfaceSeed * 0.287, 47.0));
         // Damped only lightly: fully, every flank was one smooth sheet of
@@ -525,7 +550,7 @@ const RELIEF_GLSL = /* glsl */ `
       float high = smoothstep(-0.05, 0.3, land.x);
       float rangeOct = log2(0.5 / max(pixelAngle * uContinentScale * 13.0, 1e-12));
       if (high > 0.001 && rangeOct > 0.5) {
-        vec4 ridges = ridgedd(qw * 13.0 + 5.7, int(clamp(rangeOct, 1.0, 8.0)));
+        vec4 ridges = ridgedd(qw * 13.0 + 5.7, int(clamp(rangeOct, 1.0, 2.0)));
         float r = scale * 0.95 * high * smoothstep(0.5, 1.5, rangeOct);
         t.x += (ridges.x - 0.35) * r;
         t.yzw += ridges.yzw * 13.0 * uContinentScale * r;
@@ -555,7 +580,7 @@ const RELIEF_GLSL = /* glsl */ `
         t.yzw += crag.yzw * 3000.0 * c;
       }
     }
-    if(uExoMountains.x>0.0){
+    if(!invented&&uExoMountains.x>0.0){
       // Real displacement, shared by terrain vertices, normals and collision
       // probes. The same range field used on Gliese now reaches other worlds.
       float frequency=uExoMountains.y;
@@ -681,13 +706,16 @@ const RELIEF_GLSL = /* glsl */ `
     if (uRiver.x > 0.0 && uSeaLevelKm > 0.0) {
       t = riverValleys(t, d, uRiver.x, uSeaLevelKm, max(uRiver.y / uRadius, pixelAngle * 0.7), weatherSeed);
     }
-    if (uGully.y > 0.0) {
+    // Not into whole ranges: their crests turn the slope about at once, and a
+    // channel that follows the slope swung round with it and left a sheer wall,
+    // which the mesh drew as a row of spikes. They branch into spurs themselves.
+    if (uGully.y > 0.0 && !(invented && peakKm > 0.0001)) {
       float cuts = min(uGully.z, log2(0.35 / max(pixelAngle * uGully.x, 1e-12)));
       // The seabed is not weathered by rain.
       float dry = uSeaLevelKm > 0.0 ? smoothstep(-0.05, 0.15, t.x - uSeaLevelKm) : 1.0;
       if (cuts > 0.0 && dry > 0.0) {
         float bed;
-        t = carveGullies(t, broad, d, uGully.x, cuts, uGully.y * dry, uRadius, weatherSeed, bed);
+        t = carveGullies(t, broad, d, uGully.x, cuts, uGully.y * dry * bare, uRadius, weatherSeed, bed);
         marks.x = max(marks.x, bed * uGully.w);
       }
     }
@@ -1731,7 +1759,17 @@ uniform float uWaveTime;
         float s = (groundKm + fold) / bedKm;
         float layer = cwNoise(vec3(s, 3.7, uSurfaceSeed)) * 0.6 + cwNoise(vec3(s * 3.1, 9.1, uSurfaceSeed)) * 0.4;
         vec3 bed = mix(uPaletteB * 0.85, uPaletteC * 1.1, smoothstep(0.25, 0.75, layer));
-        albedo = mix(albedo, bed, cliff * 0.7);
+        albedo = mix(albedo, bed, cliff * 0.28);
+      }
+      if (uTerrain > 0.00001 && uHasColourMap < 0.5) {
+        // Bare broken rock where the ground is too steep to hold anything, pale
+        // drift where it is not, and a ragged edge between them.
+        float grain = uRadius / 0.35;
+        int fine = int(clamp(log2(0.4 / max(pixelAngle * grain, 1e-12)), 0.0, 6.0));
+        float broken = fine > 0 ? fbmd(dir * grain + 23.0, fine, 2.07, 0.55).x : 0.0;
+        float exposed = smoothstep(0.03, 0.13, terrainSteep + broken * 0.022);
+        vec3 stone = mix(uPaletteB, uPaletteC, 0.3) * (0.7 + 0.3 * broken);
+        albedo = mix(albedo * 1.1, stone, exposed * 0.6);
       }
       // Fines wash off the crests and settle in the hollows.
       float proud = clamp(gStanding * 5.0, -1.0, 1.0);
@@ -3880,6 +3918,13 @@ export class Planet {
         const fade = clamp(1 - distance / Math.max(Math.abs(groundKm) * 100, 1), 0, 1);
         s.uGroundKm.value = groundKm * fade;
         s.uEyeKm.value = this._eyeKm(cameraLocal);
+        // The highest land is never taken to be under the eye while the haze is
+        // laid by distance: from above it, level rays ran on to the top of the
+        // air and lower ones stopped short, with a hard edge between the two.
+        const over = s.uEyeKm.value - Math.max(s.uGroundKm.value, 0);
+        this.skyInscatterGround.uniforms.uReliefKm.value = Math.max(
+          Math.min(1.5, this.radius * 0.01), over < LOW_HAZE_KM ? over + 0.5 : 0,
+        );
         const light = this.skyInscatterMaterial.uniforms;
         light.uWeatherTime.value = performance.now() / 1000;
         const thickness = Math.max(a.uShellRadius.value - this.radius, 1e-3);
