@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Sheet music — Cosminova</title>
+    <meta
+      name="description"
+      content="The piano soundtrack of Cosminova: excerpts to listen to and the scores to play."
+    />
+    <meta name="theme-color" content="#05070c" />
+
+    <link rel="icon" href="../assets/icon-16.png" sizes="16x16" type="image/png" />
+    <link rel="icon" href="../assets/icon-32.png" sizes="32x32" type="image/png" />
+    <link rel="apple-touch-icon" href="../assets/icon-180.png" />
+    <link rel="stylesheet" href="../styles.css" />
+    <link rel="stylesheet" href="../doc.css" />
+  </head>
+
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="nav" id="nav">
+      <div class="nav__inner">
+        <a class="nav__brand" href="../" aria-label="Cosminova home">
+          <span class="nav__mark" aria-hidden="true"></span>
+          <span class="nav__name">COSMINOVA</span>
+        </a>
+        <nav class="nav__links" aria-label="Sections">
+          <a href="../#why">Why</a>
+          <a href="../#features">Engine</a>
+          <a href="../music/">Music</a>
+          <a class="nav__cta" href="../app/index.html">Launch demo</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="doc" id="main">
+      <p class="doc__kicker">Soundtrack</p>
+      <h1>Sheet music</h1>
+      <p class="doc__lede">
+        The soundtrack is eight sparse ambient piano miniatures, separated by long periods of
+        silence. Each is a plain melody over a broken-chord left hand held in the pedal, mostly in
+        major keys and modes with added sevenths and ninths, and each lasts under two minutes.
+        The app synthesises them live from notes stored in its code, so these
+        scores are engraved from exactly the notes it plays.
+      </p>
+
+      <h3>Listen</h3>
+      <p>
+        Where you are changes how the music is played. These are rendered from the app's own
+        synthesiser, a minute of each.
+      </p>
+      <ul class="listen">
+        <li>
+          <p><strong>Near Earth</strong> — <em>Hearth</em>. A dry piano at walking pace, in a small room.</p>
+          <audio controls preload="none" src="excerpt-near-earth.mp3"></audio>
+        </li>
+        <li>
+          <p><strong>Deep space</strong> — <em>Drift</em>. Slower and further away, a sustained chord underneath, a long hall.</p>
+          <audio controls preload="none" src="excerpt-deep-space.mp3"></audio>
+        </li>
+        <li>
+          <p><strong>On an alien world</strong> — <em>Glass Garden</em>. Lydian, with a celesta doubling the tune from the second section.</p>
+          <audio controls preload="none" src="excerpt-alien-world.mp3"></audio>
+        </li>
+      </ul>
+
+      <h3>Scores</h3>
+      <p>
+        Each score has chord symbols, form marks and the tempo it is played at near Earth; out in
+        space the app slows it slightly, which is not notated.
+      </p>
+      <figure>
+        <img src="preview.jpg" alt="First page of the score for Hearth, for piano" width="700" height="906" loading="lazy" />
+        <figcaption>The first page of <em>Hearth</em>, as engraved.</figcaption>
+      </figure>
+      <p>
+        <a href="cosminova-piano-book.pdf"><strong>All eight in one book (PDF, 12 pages)</strong></a>
+        — or each on its own, as a PDF to print or MusicXML to open in MuseScore, Finale or
+        Sibelius:
+      </p>
+      <ul class="scores">
+        <li><a href="hearth.pdf">Hearth</a> · <a href="hearth.musicxml">MusicXML</a><small>C major · 72 bpm · 4/4</small></li>
+        <li><a href="lantern-moss.pdf">Lantern Moss</a> · <a href="lantern-moss.musicxml">MusicXML</a><small>G major · 66 bpm · 3/4</small></li>
+        <li><a href="small-hours.pdf">Small Hours</a> · <a href="small-hours.musicxml">MusicXML</a><small>F major · 60 bpm · 4/4</small></li>
+        <li><a href="drift.pdf">Drift</a> · <a href="drift.musicxml">MusicXML</a><small>D major · 58 bpm · 4/4</small></li>
+        <li><a href="far-shore.pdf">Far Shore</a> · <a href="far-shore.musicxml">MusicXML</a><small>E♭ major · 64 bpm · 4/4</small></li>
+        <li><a href="glass-garden.pdf">Glass Garden</a> · <a href="glass-garden.musicxml">MusicXML</a><small>A Lydian · 62 bpm · 4/4</small></li>
+        <li><a href="under-dark-water.pdf">Under Dark Water</a> · <a href="under-dark-water.musicxml">MusicXML</a><small>A minor · 54 bpm · 4/4</small></li>
+        <li><a href="pale-blue.pdf">Pale Blue</a> · <a href="pale-blue.musicxml">MusicXML</a><small>B♭ major · 70 bpm · 4/4</small></li>
+      </ul>
+    </main>
+
+    <footer class="foot">
+      <div class="foot__inner">
+        <span class="foot__name">COSMINOVA</span>
+        <nav class="foot__links" aria-label="More">
+          <a href="../support/">Support</a>
+          <a href="../privacy/">Privacy</a>
+        </nav>
+        <span class="foot__note">Built with Three.js and WebGL2. No game engine.</span>
+      </div>
+    </footer>
+  </body>
+</html>
