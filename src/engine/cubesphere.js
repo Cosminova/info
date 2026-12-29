@@ -162,6 +162,8 @@ export class CubeSphere {
     this.cullRadius = 1;
     /** Height of relief allowed for above and below that ground, body radii. */
     this.cullRelief = 0;
+    /** Steepest rise or drop, over the distance to it, that ground is allowed for in that test. */
+    this.cullSlope = 0.33;
 
     this.geometry = buildPatchGeometry(this.resolution);
     this.origins = new Float32Array(maxPatches * 3);
@@ -435,7 +437,9 @@ export class CubeSphere {
       const along = (dx * this._viewDir.x + dy * this._viewDir.y + dz * this._viewDir.z) / reach;
       // Allow for the patch's own extent, since it can straddle the cone edge,
       // and for relief standing above or sinking below the local ground.
-      const relief = Math.min(this.cullRelief, reach * 0.08);
+      // A mountainside climbs about one in three: with less than that allowed, a
+      // slope rising into a long lens was dropped and left holes at the bottom.
+      const relief = Math.min(this.cullRelief, reach * this.cullSlope);
       const slack = Math.min((edge * k + relief) / reach, 3.0);
       // Inside the patch's bounds every direction sees some of it, and the
       // patch being stood on has to survive to be split into the ground underfoot.
